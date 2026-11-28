@@ -44,8 +44,8 @@ into effects, sounds, quest/collection updates and analytics. The view reads `Si
 - Every `prog` field is validated on load (type checks, clamping to max levels); damaged values reset (tested).
 - Tested: 1.2.1-style save without `prog` loads with defaults and keeps crystals/records; v0.2 run round trip; legacy
   run continues by rules 1. Emulator update 1.2.1 → 1.2.2 with a real save was verified in the previous task; **the
-  1.2.2 → 1.3.0 update was run on the Android 11 emulator — result in `DEVELOPMENT_PROGRESS.md` ("Emulator"); on a
-  physical device it is NOT TESTED.
+  1.2.2 → 1.3.0 update on Android is **NOT TESTED**: the emulator in this container crashed (system_server) during
+  both attempts — see `DEVELOPMENT_PROGRESS.md` ("Emulator"). Must be checked on a phone before Closed testing.
 
 ## 5. Security
 - Billing: SHA1withRSA signature check of `originalJson` + signed-data match; licence key still **empty** (owner

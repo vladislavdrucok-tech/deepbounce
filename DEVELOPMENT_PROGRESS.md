@@ -58,7 +58,7 @@ Changed: `scripts/sim.gd`, `main.gd`, `world.gd`, `fx.gd`, `screens.gd`, `hud.gd
 | `tests/play_test.tscn` | 34 / 34 PASS |
 | QA `tour` (all screens × 12 languages) | PASS |
 | QA `v2`, `flow`, `money`, `speed`, `perf`, `perf2` | PASS |
-| Emulator update 1.2.2 → 1.3.0 (Android 11, x86_64) | see "Emulator" below |
+| Emulator update 1.2.2 → 1.3.0 (Android 11, x86_64) | **not completed** — emulator system crashes (see "Emulator") |
 
 ## Performance report (measured)
 Machine: cloud container, 4 vCPU, **software rendering** (Mesa llvmpipe, Xvfb, 720×1280). This is much slower than a
@@ -89,7 +89,14 @@ strength with ≤ 6 shards. King deaths at ~30 m: 7 → 1 of 16.
 
 ## Emulator
 Update test on the Android 11 emulator (AVD db30, software CPU emulation): install 1.2.2 → save with crystals →
-install 1.3.0 over it → launch, kill, relaunch. Result: _filled in below after the run_.
+install 1.3.0 over it → launch, kill, relaunch.
+**Result: NOT COMPLETED.** Two attempts (28.11, ~3 h): 1.2.2 installed and started (`start 1.2.2` in the app log),
+but the emulated Android system itself kept dying (`DeadSystemException`, system_server watchdog; load average 13–17
+on 4 vCPUs without hardware acceleration) — the first time before any install, the second time while 1.3.0 was being
+installed (the game was not running). This is a limit of this container, not an app crash, but the 1.2.2 → 1.3.0
+update is therefore **verified only by automated save tests**, not on Android. To do before Closed testing: install
+1.2.2 on a phone, play a little, install the 1.3.0 APK over it, check crystals/records/skins and that a started run
+continues.
 
 ## Known issues and limits
 1. **Dense fields are expensive to draw** (798 draw calls with 70 stones in the software renderer). Phones are not
@@ -102,7 +109,8 @@ install 1.3.0 over it → launch, kill, relaunch. Result: _filled in below after
 5. Card rarity is Common / Rare / Epic; **Legendary is used for the 5 evolutions** (no Legendary basic card).
 6. The boss occupies the middle three columns; central shots hit it first (intended, but players may find it blocking).
 7. v0.2 translations (12 languages) were written without native-speaker review.
-8. **Not tested on physical devices**: frame rate, share sheet, real ads, real purchases, Android 15/16 back gesture.
+8. **Not tested on Android at all for 1.3.0** (the emulator in this container crashed) and not on physical devices:
+   update from 1.2.2, frame rate, share sheet, real ads, real purchases, Android 15/16 back gesture.
 9. Retention (D1/D3/D7/D30) is counted only locally on each device; no remote collection is connected.
 10. `sim.gd` (≈ 2.5 k lines) holds both rule sets — refactor planned.
 
