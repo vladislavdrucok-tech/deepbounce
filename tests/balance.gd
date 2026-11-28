@@ -89,7 +89,7 @@ func play(skill: String, seed: int) -> Dictionary:
 	var ups := {"balls": 0, "heavy": 0, "electric": 0}
 	var seen_fate := {}
 	var guard := 0
-	while s.phase != Sim.PH_OVER and guard < 400:
+	while s.phase != Sim.PH_OVER and guard < 600:
 		guard += 1
 		if s.phase == Sim.PH_UPGRADE and no_upgrades:
 			s.upgrade_opts = []
@@ -97,7 +97,7 @@ func play(skill: String, seed: int) -> Dictionary:
 			continue
 		if s.phase == Sim.PH_UPGRADE:
 			var o: String = s.upgrade_opts[rng.randi_range(0, s.upgrade_opts.size() - 1)]
-			ups[o] += 1
+			ups[o] = int(ups.get(o, 0)) + 1
 			s.choose_upgrade(o)
 			time += 3.0
 			continue
