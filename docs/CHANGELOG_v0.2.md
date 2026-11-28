@@ -11,7 +11,7 @@
 - **7 особливих каменів**, що з'являються поступово з глибиною: бомба (вибух 3×3), скарб, лід (захисний шар),
   регенератор, золотий, ланцюговий (передає шкоду), таємничий (випадковий бонус).
 - **Боси кожні 10 м**: Кам'яний вартовий, Кришталевий король, Лавовий монстр — з обличчями, смугою здоров'я та
-  великою нагородою. Бос не з'являється, коли поле переповнене.
+  великою нагородою. Бос не з'являється, коли поле переповнене; перший Кришталевий король м'якший.
 - **Живі камені**: очі стежать за кульками, кліпають, лякаються й ображаються; з деяких вилітають кумедні істоти.
 - **Відчуття удару**: стоп-кадр на сильних ударах, вибухи, числа шкоди, критичні удари, комбо від NICE до GODLIKE.
 - **5 біомів**: Кришталева печера, Крижані глибини, Лавове ядро, Токсичне підземелля, Порожнеча.
@@ -35,7 +35,7 @@
 - **7 special stones**, introduced gradually with depth: Bomb (3×3 blast), Treasure, Ice (shield layer), Regenerator,
   Golden, Chain (passes damage on), Mystery (random bonus).
 - **Bosses every 10 m**: Stone Guardian, Crystal King, Lava Monster — faces, HP bar, a big reward. A boss waits while
-  the field is crowded.
+  the field is crowded; the first Crystal King is gentler.
 - **Living stones**: eyes follow the balls, blink, get scared and hurt; some release funny little creatures.
 - **Game feel**: hit-stop on big hits, explosions, damage numbers, critical hits, combos from NICE to GODLIKE.
 - **5 biomes**: Crystal Cave, Frozen Depths, Lava Core, Toxic Underground, The Void.

@@ -45,7 +45,19 @@ not affected. The game reads the file once at start; whole numbers become ints a
 - Card offers, stone types, mystery outcomes and events are deterministic per run (seeded) — a saved run continues
   exactly.
 
-## Reference results (bots, 26.11 / 28.11 builds)
-- `tests/v2_test` bot runs: depths 31 / 62 / 58 m, 11 bosses defeated, 1 evolution (simple random-card bots).
-- Stress: 48 balls, all cards and evolutions at max — longest volley 740 ticks (12.3 s of game time), live balls ≤ 76,
-  worst simulation tick 4.4 ms on the CI machine.
+- The first Crystal King (20 m) uses `king_first_hp_k`, `king_first_shard_every`, `king_first_max_shards`; later
+  Kings use `hp_k.king`, `king_shard_every`, `king_max_shards`. The bot report prints `bosses_met` and `boss_at_end`
+  — if many runs end with the same boss alive at the line, that boss is a wall.
+
+## Reference results (28.11.2026 build, 16 runs per bot)
+| Bot | Depth avg (min–max) | Time avg | Crystals/run |
+|---|---|---|---|
+| average | 65.6 m (18–161) | 10.9 min | 594 |
+| good | 99.6 m (29–231) | 18.7 min | 1199 |
+
+- Before the King fix the average bot reached 49.2 m and 7 of 16 runs ended at ~30 m with the first King at the line.
+- Open question: strong runs are long (30–46 min); levers: `power.*` (rock strength follows card power),
+  `bosses.hp_k`, `guardian_max_hit`, `blocks.*.max`.
+- `tests/v2_test` bot runs: depths 31 / 171 / 58 m (simple random-card bots).
+- Stress: 48 balls, all cards and evolutions at max — longest volley 740 ticks (12.3 s of game time), worst simulation
+  tick 4.1 ms.

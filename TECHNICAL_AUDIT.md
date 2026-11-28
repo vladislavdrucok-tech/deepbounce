@@ -44,12 +44,14 @@ into effects, sounds, quest/collection updates and analytics. The view reads `Si
 - Every `prog` field is validated on load (type checks, clamping to max levels); damaged values reset (tested).
 - Tested: 1.2.1-style save without `prog` loads with defaults and keeps crystals/records; v0.2 run round trip; legacy
   run continues by rules 1. Emulator update 1.2.1 → 1.2.2 with a real save was verified in the previous task; **the
-  1.2.2 → 1.3.0 update on a device is NOT TESTED yet** (to do with the new build).
+  1.2.2 → 1.3.0 update was run on the Android 11 emulator — result in `DEVELOPMENT_PROGRESS.md` ("Emulator"); on a
+  physical device it is NOT TESTED.
 
 ## 5. Security
 - Billing: SHA1withRSA signature check of `originalJson` + signed-data match; licence key still **empty** (owner
   action; production builds are refused without it); safe revocation (3 answers / 2 launches / 1 h). Unchanged in v0.2.
-- No secrets in the repository or in the APK/AAB (scanned in 1.2.2; repeat for this build — see section 9).
+- No secrets in the repository or in the 1.3.0 APK/AAB: scanned for the keystore passwords, private-key blocks and
+  token patterns (the only "PRIVATE KEY" strings are mbedTLS parser constants inside the Godot engine library).
 - Analytics: **local only** (`user://analytics.jsonl`, ring buffer 3000 lines, counters). No network, no advertising
   ID, no device identifiers, no free text. A remote provider can be attached with `Analytics.set_provider()` only after
   updating the privacy policy, Data safety and consent.
@@ -70,7 +72,13 @@ into effects, sounds, quest/collection updates and analytics. The view reads `Si
 - Caps: 48 balls, 96 live balls, 60 explosions/volley, 6 chain targets, 16 temporary balls; particles ≤ 260,
   sparks ≤ 220, floating numbers ≤ 22, creatures ≤ 4; reduced-effects setting halves particles and disables hit-stop
   and creatures; Battery saver caps the frame rate at 30 FPS (fixed-step simulation keeps the game identical).
-- Measurements: see `DEVELOPMENT_PROGRESS.md` (desktop, software OpenGL). **FPS on real phones is NOT MEASURED.**
+- Measured on a 4-vCPU container with software rendering (Mesa llvmpipe, 720×1280) — **not phone FPS**:
+  normal field with 32 balls avg 22.0 ms (p95 25.8); deep field with 48 balls, all cards/evolutions, 96 live balls
+  avg 27.9 ms (p95 32.5); dense deep field with 70 stones avg 39.8 ms (p95 48.3, 798 draw calls). Simulation: 0.16 ms
+  per tick average, worst 4.1 ms under full stress. Drawing, not simulation, is the cost in dense fields.
+- Fixed during measurement: the live-ball cap ignored balls still in the cannon (109 > 96); stones were synced once
+  per simulation step (now once per frame); a slow frame could run unlimited steps (now ≤ 8).
+- **FPS on real phones is NOT MEASURED.** Details: `DEVELOPMENT_PROGRESS.md`.
 
 ## 8. Technical debt
 - `sim.gd` (2.4 k lines) holds both rule sets; a split into `sim_core` + `rules_v2` modules is the next refactor.
@@ -81,7 +89,8 @@ into effects, sounds, quest/collection updates and analytics. The view reads `Si
 - No CI pipeline in the repository (tests are run by scripts, documented in README and here).
 
 ## 9. Risks
-- Balance of the roguelite mode is tuned with bots only; real-player difficulty curve, card popularity and boss
+- Balance of the roguelite mode is tuned with bots only (a 30 m wall caused by the first Crystal King was found by bots
+  and fixed; strong bots' best runs last 30–46 min); real-player difficulty curve, card popularity and boss
   fairness need Closed-test data (analytics counters are ready locally, but there is no remote collection).
 - Physical Android devices (performance on budget phones, Android 15/16 back gesture, share sheet, real ads/billing)
   are **NOT TESTED**.
