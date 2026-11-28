@@ -1169,7 +1169,7 @@ func _show_results_v2() -> void:
 		var secs := int(r.get("secs", 0))
 		v.add_child(_stat(G.t("run_time"), "%d:%02d" % [secs / 60, secs % 60], 26))
 		v.add_child(_space(4))
-		var again := _btn(G.t("play_again").to_upper(), func(): main.play_again(), false, Vector2(560, 104))
+		var again := _btn(G.t("play_again"), func(): main.play_again(), false, Vector2(560, 104))
 		v.add_child(again)
 		_double_row(v)
 		var row := HBoxContainer.new()
