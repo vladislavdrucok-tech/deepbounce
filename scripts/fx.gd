@@ -78,6 +78,8 @@ func explosion(p: Vector2, radius_cells: int, block := false) -> void:
 	rings.append({"p": p, "life": 0.0, "max": 0.32, "r": r, "col": Color(1.0, 0.62, 0.25)})
 	glows.append({"tex": "fx/glow_warm", "p": p, "life": 0.0, "max": 0.3, "s": r * 2.2, "a": 0.95})
 	var n := 6 if _reduced() else 14
+	if rings.size() > 6:
+		n = 3    # a storm of explosions: the rings carry it, fewer sparks
 	for i in n:
 		if sparks.size() >= MAX_SPARKS:
 			break

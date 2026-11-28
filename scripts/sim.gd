@@ -1752,7 +1752,8 @@ func _hit_v2(ball: Ball, id: int, ivx: float, ivy: float) -> void:
 
 func _split(ball: Ball) -> void:
 	var bal := balance()
-	var live := flying_count() + _spawn.size()
+	# everything that is or will be in the air this volley: flying, just split, and still in the cannon
+	var live := flying_count() + _spawn.size() + maxi(0, v_total - v_launched)
 	var want := int(card_val("split", "children", 1)) - ball.ch
 	for i in want:
 		if live >= int(bal.caps.max_live_balls):

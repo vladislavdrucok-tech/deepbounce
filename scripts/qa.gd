@@ -80,6 +80,8 @@ func _run() -> void:
 			await _v2_showcase()
 		"perf2":
 			await _perf2()
+		"prof":
+			await load("res://scripts/qa_prof.gd").new().run(self)
 		"store":
 			await _store()
 		"s29":
@@ -466,13 +468,16 @@ func _perf() -> void:
 	var t0 := Time.get_ticks_usec()
 	var n := 0
 	var ticks0 := s.v_tick
+	var dc_max := 0
 	while s.phase == Sim.PH_VOLLEY and n < 6000:
 		var t1 := Time.get_ticks_usec()
 		await get_tree().process_frame
 		times.append((Time.get_ticks_usec() - t1) / 1000.0)
+		dc_max = maxi(dc_max, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
 		n += 1
 		if n == 150:
 			await shot("perf_32_balls")
+	log_line("draw calls max %d" % dc_max)
 	var total_ticks := s.v_tick if s.phase == Sim.PH_VOLLEY else 0
 	# pure simulation cost of the same volley, measured without rendering
 	var c := Sim.new()
@@ -1271,6 +1276,18 @@ func _perf2() -> void:
 	s.depth = 120
 	s.top = 120
 	s._ensure_rows()
+	for id in s.blocks.keys():
+		# a real run never keeps rock above the red line: drop the rows skipped by jumping to 120 m
+		if int(s.blocks[id].r) < s.top + 1:
+			s._remove_block(s.blocks[id])
+	# a dense deep field: every free cell of rows 3..9 gets a strong stone (some special), so balls bounce long
+	var types := [0, 0, 0, Sim.T_BOMB, Sim.T_ICE, Sim.T_CHAIN, Sim.T_REGEN, 0, 0, Sim.T_MYSTERY]
+	var k := 0
+	for vr in range(3, 10):
+		for c in Sim.COLS:
+			if not s.grid.has((s.top + vr) * Sim.COLS + c):
+				s._add_block({"c": c, "r": s.top + vr, "w": 1, "h": 1, "hp": 60, "g": 1, "v": k % 4, "vein": false, "t": types[k % types.size()]})
+				k += 1
 	s.balls = 48
 	s.ups = {"split": 3, "bomb": 3, "lightning": 3, "fire": 3, "piercing": 3, "critical": 3, "ricochet": 3, "magnet": 3, "frost": 3, "multiball": 5}
 	s.evo = Sim.EVO_IDS.duplicate()
@@ -1279,6 +1296,8 @@ func _perf2() -> void:
 	await frames(10)
 	var all_times: Array = []
 	var max_live := 0
+	var proc_sum := 0.0
+	var obj_max := 0
 	for v in 3:
 		if s.phase != Sim.PH_AIM:
 			if s.phase == Sim.PH_UPGRADE:
@@ -1291,6 +1310,8 @@ func _perf2() -> void:
 			var t1 := Time.get_ticks_usec()
 			await get_tree().process_frame
 			all_times.append((Time.get_ticks_usec() - t1) / 1000.0)
+			proc_sum += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+			obj_max = maxi(obj_max, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
 			max_live = maxi(max_live, s.flying_count())
 			n += 1
 			if v == 0 and n == 90:
@@ -1302,8 +1323,8 @@ func _perf2() -> void:
 		avg += x
 	avg /= maxf(1.0, all_times.size())
 	var p95: float = all_times[int(all_times.size() * 0.95)] if all_times.size() > 0 else 0.0
-	log_line("perf2: %d frames, avg %.2f ms, p95 %.2f ms, max %.2f ms, live balls max %d" % [all_times.size(), avg, p95,
-		all_times[-1] if all_times.size() > 0 else 0.0, max_live])
+	log_line("perf2: %d frames, avg %.2f ms, p95 %.2f ms, max %.2f ms, live balls max %d; scripts (process) avg %.2f ms, draw calls max %d" % [
+		all_times.size(), avg, p95, all_times[-1] if all_times.size() > 0 else 0.0, max_live, proc_sum / maxf(1.0, all_times.size()), obj_max])
 	check(all_times.size() > 0 and s.phase != Sim.PH_VOLLEY, "the worst-case volleys end")
 	check(max_live <= int(Sim.balance().caps.max_live_balls), "live balls stay under the cap", str(max_live))
 	G.reset_defaults()

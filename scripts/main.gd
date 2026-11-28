@@ -810,13 +810,17 @@ func _process(dt: float) -> void:
 		else:
 			acc += dt * speed
 		var steps := 0
-		while acc >= Sim.DT and steps < 16 and sim.phase == Sim.PH_VOLLEY:
+		# at most 8 simulation steps per frame: a slow frame slows the volley down instead of making the next
+		# frame even slower; stones are synced once per frame, not once per step
+		while acc >= Sim.DT and steps < 8 and sim.phase == Sim.PH_VOLLEY:
 			world.remember_positions()
 			sim.step()
-			_consume_events()
+			_consume_events(false)
 			acc -= Sim.DT
 			steps += 1
-		if steps >= 16:
+		if steps > 0:
+			world.sync_blocks()
+		if steps >= 8:
 			acc = 0.0
 		world.interp = clampf(acc / Sim.DT, 0.0, 1.0)
 		world.set_count(sim.v_total - sim.v_launched)
@@ -826,7 +830,7 @@ func _process(dt: float) -> void:
 	hud.update_state(sim, flying_gems, speed, sim.phase == Sim.PH_VOLLEY and not paused)
 	_tutorial()
 
-func _consume_events() -> void:
+func _consume_events(sync := true) -> void:
 	if sim.events.is_empty():
 		return
 	var evs := sim.events
@@ -966,7 +970,8 @@ func _consume_events() -> void:
 				G.add_crystals(sim.claim())
 				world.fx.float_text(Vector2(360, 640), G.t("maxed_bonus", {"n": e.g}), Color("7fe3d6"), 30)
 				G.sfx("upgrade", -4.0)
-	world.sync_blocks()
+	if sync:
+		world.sync_blocks()
 
 func _hitstop(sec: float) -> void:
 	## A short hold of the volley on important hits; not more often than every 0.25 s (no stutter in big chains).

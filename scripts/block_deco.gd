@@ -41,7 +41,15 @@ func on_hit() -> void:
 func on_neighbour_break() -> void:
 	surprise = 0.6
 
+var _acc := 0.0
+
 func _process(dt: float) -> void:
+	# faces and overlays animate at ~30 Hz: half the redraws, no visible difference
+	_acc += dt
+	if _acc < 1.0 / 30.0:
+		return
+	dt = _acc
+	_acc = 0.0
 	t += dt
 	hurt = maxf(0.0, hurt - dt)
 	surprise = maxf(0.0, surprise - dt)

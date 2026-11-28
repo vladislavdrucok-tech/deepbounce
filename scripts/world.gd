@@ -644,15 +644,20 @@ func _draw_balls() -> void:
 		trails.clear()
 		return
 	var half := BALL_SIZE * 0.5
+	# adaptive quality: with many balls in the air the trails get shorter and split balls have none
+	var many := ball_pts.size() > 40
+	var max_seg := 6 if many else 12
 	for b in sim.v_balls:
 		if b.st != 1:
 			trails.erase(b.idx)
 			continue
 		var p := ball_pos(b)
+		if many and (b.f & Sim.F_CHILD):
+			continue
 		var tr: Array = trails.get(b.idx, [])
 		if tr.is_empty() or tr[0].distance_to(p) > 1.0:
 			tr.push_front(p)
-			if tr.size() > 12:
+			while tr.size() > max_seg:
 				tr.pop_back()
 		trails[b.idx] = tr
 		var col: Color = trail_cols.get(b.k, Color(1.0, 0.94, 0.8))
