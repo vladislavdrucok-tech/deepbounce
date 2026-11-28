@@ -76,6 +76,8 @@ func _run() -> void:
 			await _money()
 		"skins":
 			await _skins()
+		"v2":
+			await _v2_showcase()
 		"store":
 			await _store()
 		"s29":
@@ -1159,5 +1161,65 @@ func _skins() -> void:
 	for v in vals:
 		same = same and v == vals[0]
 	check(same and vals.size() == n, "the same volley ends in the same state with every finish (%d combinations)" % vals.size(), str(hashes))
+	G.reset_defaults()
+	G.save_game()
+
+
+# ---------------------------------------------------------------- v0.2 showcase
+
+func _v2_showcase() -> void:
+	## Special stones, a boss, living faces, a volley with cards, the card choice with an evolution.
+	G.meta.tutorial = 6
+	main.start_new_run(2024)
+	var s: Sim = main.sim
+	check(s.rules == 2, "a new Endless run uses the v0.2 rules")
+	s.depth = 42
+	s.top = 42
+	s.blocks = {}
+	s.grid = {}
+	s.balls = 24
+	s.ups = {"fire": 2, "split": 2, "bomb": 1, "lightning": 1, "critical": 1, "piercing": 1}
+	var types := [Sim.T_BOMB, Sim.T_TREASURE, Sim.T_ICE, Sim.T_REGEN, Sim.T_GOLD, Sim.T_CHAIN, Sim.T_MYSTERY]
+	for i in types.size():
+		s._add_block({"c": i, "r": s.top + 4, "w": 1, "h": 1, "hp": 12 + i, "g": 2, "v": i % 4, "vein": false, "t": types[i]})
+	for c in 7:
+		s._add_block({"c": c, "r": s.top + 6, "w": 1, "h": 1, "hp": 3, "g": 1, "v": c % 4, "vein": false, "t": 0})
+	s._add_block({"c": 2, "r": s.top + 1, "w": 3, "h": 2, "hp": 180, "g": 30, "v": 0, "vein": false, "t": Sim.T_BOSS, "bk": 1})
+	for c in [0, 1, 5, 6]:
+		s._add_block({"c": c, "r": s.top + 8, "w": 1, "h": 2, "hp": 20, "g": 2, "v": c % 4, "vein": false, "t": 0})
+	main.world.clear_blocks()
+	main.world.sync_blocks(true)
+	main.apply_skins()
+	await frames(10)
+	await shot("v2_01_field")
+	main._fire(1.15)
+	main.speed_override = 1
+	for k in 70:
+		main._process(1.0 / 60.0)
+	main.freeze = true
+	await shot("v2_02_volley")
+	main.freeze = false
+	var guard := 0
+	while s.phase == Sim.PH_VOLLEY and guard < 20000:
+		main._process(1.0 / 60.0)
+		guard += 1
+	main.speed_override = 0
+	check(s.phase != Sim.PH_VOLLEY, "the showcase volley ends")
+	var boss := s.boss_block()
+	check(int(s.stats.destroyed) > 0 or (not boss.is_empty() and int(boss.hp) < 180), "the volley dealt damage (boss or stones)",
+		"broken %d, boss hp %s" % [int(s.stats.destroyed), str(boss.get("hp", "-"))])
+	await frames(20)
+	await shot("v2_03_after")
+	# card choice with an evolution
+	s.phase = Sim.PH_AIM
+	s.ups = {"fire": 2, "split": 2}
+	s._offer_cards()
+	main.screens.show_upgrade(s.upgrade_opts)
+	await frames(30)
+	await shot("v2_04_cards")
+	check(s.upgrade_opts.has("evo:inferno"), "the evolution is offered on the card screen", str(s.upgrade_opts))
+	main.pick_upgrade(s.upgrade_opts[0])
+	await frames(10)
+	check(s.evo.has("inferno") or s.level_of(s.upgrade_opts[0] if s.upgrade_opts.size() > 0 else "") >= 0, "a card can be picked")
 	G.reset_defaults()
 	G.save_game()

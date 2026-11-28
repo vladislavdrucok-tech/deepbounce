@@ -3,6 +3,8 @@ extends Control
 ## outside the field); the bottom panel with the ball series and crystals. Every small indicator explains
 ## itself on a tap. Tutorial hints appear next to the action.
 
+const CardIcon := preload("res://scripts/card_icon.gd")
+const CardsUI := preload("res://scripts/cards_ui.gd")
 const UK := preload("res://scripts/ui_kit.gd")
 
 signal pause_pressed
@@ -265,6 +267,38 @@ func _chip(tex: String) -> Control:
 	c.visible = false
 	return c
 
+var _chip_sig := ""
+
+func _card_chips(sim: Sim) -> void:
+	var own := CardsUI.owned(sim)
+	var sig := str(own)
+	chips.visible = not own.is_empty()
+	if sig == _chip_sig:
+		return
+	_clear_card_chips()
+	_chip_sig = sig
+	var n := 0
+	for o in own:
+		if n >= 7:
+			var more := UK.label("+%d" % (own.size() - n), 20, UK.TEAL, 5, "Rubik-Bold")
+			more.set_meta("card_chip", true)
+			chips.add_child(more)
+			break
+		var ic := CardIcon.new()
+		ic.id = String(o[0])
+		ic.rarity = Sim.card_rarity(String(o[0]))
+		ic.custom_minimum_size = Vector2(30, 30)
+		ic.set_meta("card_chip", true)
+		chips.add_child(ic)
+		n += 1
+
+func _clear_card_chips() -> void:
+	_chip_sig = ""
+	for c in chips.get_children():
+		if c.has_meta("card_chip"):
+			chips.remove_child(c)
+			c.queue_free()
+
 func _ball_path(k: int) -> String:
 	var kind := "normal"
 	if k == Sim.K_HEAVY:
@@ -287,7 +321,9 @@ func update_state(sim: Sim, flying_gems: int, speed: int, show_speed: bool) -> v
 	var lang: String = G.settings.lang
 	var boost: bool = main != null and main.get("boost") == true
 	var left := sim.remaining_targets() if sim.mode == "level" else 0
-	var key := [sim.depth, sim.balls, sim.heavy, sim.electric, sim.volleys, lang, G.meta.crystals - flying_gems, speed, show_speed, boost, sim.mode, left, G.selected("ball")]
+	var prog := sim.upgrade_progress()
+	var key := [sim.depth, sim.balls, sim.heavy, sim.electric, sim.volleys, lang, G.meta.crystals - flying_gems, speed, show_speed, boost, sim.mode, left, G.selected("ball"),
+		prog, str(sim.ups), sim.evo.size(), sim.tmp_balls]
 	if key == _last.get("k"):
 		return
 	_last["k"] = key
@@ -321,19 +357,28 @@ func update_state(sim: Sim, flying_gems: int, speed: int, show_speed: bool) -> v
 	UK.fit_label(depth_label, 330, 18)
 	balls_label.text = G.balls_text(sim.balls)
 	UK.fit_label(balls_label, 330, 20)
-	heavy_chip.visible = sim.heavy > 0
-	electric_chip.visible = sim.electric > 0
-	chips.visible = sim.heavy > 0 or sim.electric > 0
-	(heavy_chip.get_node("lv") as Label).text = G.t("lv_short", {"n": sim.heavy})
-	(electric_chip.get_node("lv") as Label).text = G.t("lv_short", {"n": sim.electric})
+	if sim.rules >= 2 and sim.mode == "endless":
+		heavy_chip.visible = false
+		electric_chip.visible = false
+		_card_chips(sim)
+	else:
+		_clear_card_chips()
+		heavy_chip.visible = sim.heavy > 0
+		electric_chip.visible = sim.electric > 0
+		chips.visible = sim.heavy > 0 or sim.electric > 0
+		(heavy_chip.get_node("lv") as Label).text = G.t("lv_short", {"n": sim.heavy})
+		(electric_chip.get_node("lv") as Label).text = G.t("lv_short", {"n": sim.electric})
+	if sim.tmp_balls > 0:
+		balls_label.text = G.balls_text(sim.balls) + " +%d" % sim.tmp_balls
 	var shown := maxi(0, G.meta.crystals - flying_gems)
 	if display_gems >= 0 and shown > display_gems:
 		gem_pop = 1.0
 	display_gems = shown
 	gems_label.text = str(shown)
-	var every := sim.upgrade_every
-	progress_btn.visible = every > 0 and not sim.available_upgrades().is_empty()
-	var done := sim.volleys % maxi(1, every)
+	var every := prog.y
+	var v2: bool = sim.rules >= 2 and sim.mode == "endless"
+	progress_btn.visible = every > 0 and (v2 or not sim.available_upgrades().is_empty())
+	var done := prog.x
 	for i in 4:
 		pips[i].color = Color(0.5, 0.95, 0.9, 0.95) if i < done else Color(0.1, 0.3, 0.3, 0.8)
 	progress_label.text = G.t("upgrade_progress", {"n": done, "m": every})
@@ -392,6 +437,16 @@ func show_series_info() -> void:
 		grid.add_child(UK.icon(_ball_path(k), Vector2(30, 30)))
 	info_box.add_child(_center(grid))
 	info_box.add_child(_line(G.t("series_normal"), 21, UK.CREAM, _ball_path(Sim.K_NORMAL)))
+	if _sim.rules >= 2 and _sim.mode == "endless":
+		var own := CardsUI.owned(_sim)
+		if not own.is_empty():
+			info_box.add_child(_line(G.t("cards_owned"), 22, UK.TEAL))
+		for o in own:
+			var nm := G.t("evo_" + String(o[0]).substr(4)) if String(o[0]).begins_with("evo:") else G.t("card_" + String(o[0])) + "  " + G.t("lv_short", {"n": o[1]})
+			info_box.add_child(_line(nm, 21, CardIcon.rarity_color(Sim.card_rarity(String(o[0]))).lightened(0.3)))
+		info_box.add_child(_line(G.t("tap_close"), 18, Color(0.7, 0.85, 0.83)))
+		_open_info(size.y - 118)
+		return
 	if _sim.electric > 0:
 		info_box.add_child(_line(G.t("series_electric", {"n": _sim.electric, "m": Sim.ZAP_DMG[_sim.electric]}), 21, UK.CREAM, _ball_path(Sim.K_ELECTRIC)))
 	if _sim.heavy > 0:
@@ -406,8 +461,9 @@ func show_upgrade_info() -> void:
 		return
 	G.sfx("click", -6.0)
 	_clear_info()
-	var every := maxi(1, _sim.upgrade_every)
-	var done := _sim.volleys % every
+	var pr := _sim.upgrade_progress()
+	var every := maxi(1, pr.y)
+	var done := pr.x
 	info_box.add_child(_line(G.t("upgrade_progress", {"n": done, "m": every}), 28))
 	info_box.add_child(_line(G.tn("info_upgrade", every, {"done": done}), 22))
 	info_box.add_child(_line(G.t("tap_close"), 18, Color(0.7, 0.85, 0.83)))

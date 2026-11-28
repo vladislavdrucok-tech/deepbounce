@@ -3,6 +3,7 @@ extends Node2D
 ## Coordinates are the simulation's (720 wide, floor at 1170). Visual only: no rule lives here.
 
 const FX := preload("res://scripts/fx.gd")
+const BlockDeco := preload("res://scripts/block_deco.gd")
 const ART := "res://assets/art/"
 const BALL_SIZE := 27.0
 const TRAIL_LEN := 70.0
@@ -55,6 +56,7 @@ var t := 0.0
 var spill: Sprite2D
 
 # ball rendering: positions before/after the last step, trails per ball index
+var ball_pts := PackedVector2Array()  # balls in flight this frame (living stones look at them)
 var prev_pos := {}
 var trails := {}
 var interp := 1.0
@@ -134,7 +136,8 @@ func set_ball_skin(id: String, force := false) -> void:
 			tex[key] = load(ART + "balls/%s_%s.png" % [id, k])
 	var look: Dictionary = BALL_LOOK[id]
 	trail_len = float(look.len)
-	trail_cols = {Sim.K_NORMAL: Color(look.trail[0]), Sim.K_HEAVY: Color(look.trail[1]), Sim.K_ELECTRIC: Color(look.trail[2])}
+	trail_cols = {Sim.K_NORMAL: Color(look.trail[0]), Sim.K_HEAVY: Color(look.trail[1]), Sim.K_ELECTRIC: Color(look.trail[2]),
+		Sim.K_FIRE: Color(1.0, 0.55, 0.18), Sim.K_PIERCE: Color(0.55, 0.85, 1.0)}
 	glow_tint = Color(look.glow)
 
 func apply_pending() -> void:
@@ -340,6 +343,9 @@ func sync_blocks(snap := false) -> void:
 			block_nodes[id] = n
 			n.position = block_target(b)
 		_update_block(n, b)
+		var dn = n.get_node_or_null("deco")
+		if dn:
+			dn.queue_redraw()
 		n.set_meta("target", block_target(b))
 		n.set_meta("future_target", 1.0 if sim.is_future(b) else 0.0)
 		n.set_meta("warn", sim.will_cross_next(b))
@@ -359,15 +365,21 @@ func clear_blocks() -> void:
 func _make_block(b: Dictionary) -> Node2D:
 	var n := Node2D.new()
 	var key := "%dx%d" % [b.w, b.h]
+	var sx := 0.5
+	if not tex.has("stone_%s_v0" % key):
+		# bosses (3 x 2): the 2 x 2 rock stretched to three cells
+		sx = 0.5 * float(b.w) / 2.0
+		key = "2x2"
 	var spr := Sprite2D.new()
 	spr.texture = tex["stone_%s_v%d" % [key, b.v]]
-	spr.scale = Vector2(0.5, 0.5)
+	spr.scale = Vector2(sx, 0.5)
 	n.add_child(spr)
+	n.set_meta("tex_key", key)
 	var cr := Sprite2D.new()
-	cr.scale = Vector2(0.5, 0.5)
+	cr.scale = Vector2(sx, 0.5)
 	cr.name = "crack"
 	n.add_child(cr)
-	if b.vein:
+	if b.vein and tex.has("vein_%s" % key):
 		var vn := Sprite2D.new()
 		vn.texture = tex["vein_%s" % key]
 		vn.scale = Vector2(0.5, 0.5)
@@ -386,6 +398,22 @@ func _make_block(b: Dictionary) -> Node2D:
 	lab.size = Vector2(b.w * Sim.CELL, fs * 1.4)
 	lab.position = -lab.size * 0.5 + Vector2(0, -2)
 	lab.pivot_offset = lab.size * 0.5
+	var ty := int(b.get("t", 0))
+	if ty == Sim.T_GOLD:
+		spr.modulate = Color(1.25, 1.05, 0.55)
+	elif ty == Sim.T_MYSTERY:
+		spr.modulate = Color(0.85, 0.7, 1.15)
+	elif ty == Sim.T_BOMB:
+		spr.modulate = Color(0.62, 0.6, 0.62)
+	elif ty == Sim.T_SHARD:
+		spr.modulate = Color(0.75, 1.1, 1.25)
+	elif ty == Sim.T_BOSS:
+		spr.modulate = Color(0.9, 0.9, 0.95)
+	var deco := BlockDeco.new()
+	deco.name = "deco"
+	deco.setup(self, b, sim.block_rect(b).size)
+	deco.set_process(deco.alive or ty != Sim.T_NORMAL)
+	n.add_child(deco)
 	n.add_child(lab)
 	blocks_root.add_child(n)
 	n.set_meta("hp", -1)
@@ -407,7 +435,7 @@ func _update_block(n: Node2D, b: Dictionary) -> void:
 	lab.text = str(b.hp) if b.hp > 0 else ""
 	var stage := Sim.damage_stage(b.hp, b.mhp)
 	var cr: Sprite2D = n.get_node("crack")
-	cr.texture = null if stage == 0 else tex["crack_%dx%d_s%d" % [b.w, b.h, stage]]
+	cr.texture = null if stage == 0 else tex.get("crack_%s_s%d" % [String(n.get_meta("tex_key", "%dx%d" % [b.w, b.h])), stage])
 	if not first:
 		n.set_meta("pulse", 1.0)
 
@@ -415,6 +443,36 @@ func hit_block(id: int) -> void:
 	var n: Node2D = block_nodes.get(id)
 	if n:
 		n.set_meta("pulse", 1.0)
+		var d = n.get_node_or_null("deco")
+		if d:
+			d.on_hit()
+			d.queue_redraw()
+
+func is_alive(id: int) -> bool:
+	## A stone with a face (living stones release a creature when they break).
+	var n: Node2D = block_nodes.get(id)
+	if n == null:
+		return false
+	var d = n.get_node_or_null("deco")
+	return d != null and d.alive
+
+func notify_break(p: Vector2) -> void:
+	for id in block_nodes:
+		var n: Node2D = block_nodes[id]
+		if n.position.distance_to(p) < 150.0:
+			var d = n.get_node_or_null("deco")
+			if d and d.alive:
+				d.on_neighbour_break()
+
+func nearest_ball(p: Vector2) -> Vector2:
+	var best := Vector2.INF
+	var bd := INF
+	for q in ball_pts:
+		var dd := p.distance_squared_to(q)
+		if dd < bd:
+			bd = dd
+			best = q
+	return best
 
 func _process_blocks(dt: float) -> void:
 	var k := 1.0 - exp(-dt * 11.0)
@@ -467,6 +525,11 @@ func _process(dt: float) -> void:
 	t += dt
 	if sim == null:
 		return
+	ball_pts.clear()
+	if sim.phase == Sim.PH_VOLLEY:
+		for b in sim.v_balls:
+			if b.st == 1 and ball_pts.size() < 64:
+				ball_pts.append(ball_pos(b))
 	_process_blocks(dt)
 	scroll += (scroll_target - scroll) * (1.0 - exp(-dt * 11.0))      # same easing as the stones
 	bg.region_rect.position.y = scroll * 0.35 * 1.5
@@ -573,7 +636,13 @@ func _draw_balls() -> void:
 		if b.st != 1:
 			continue
 		var p := ball_pos(b)
-		balls_node.draw_texture_rect(ball_tex(b.k), Rect2(p - Vector2(half, half), Vector2(BALL_SIZE, BALL_SIZE)), false)
+		var mod := Color.WHITE
+		if b.k == Sim.K_FIRE:
+			mod = Color(1.0, 0.62, 0.36)
+		elif b.k == Sim.K_PIERCE:
+			mod = Color(0.68, 0.88, 1.0)
+		var hs := half * (0.82 if (b.f & Sim.F_CHILD) else 1.0)
+		balls_node.draw_texture_rect(ball_tex(b.k), Rect2(p - Vector2(hs, hs), Vector2(hs, hs) * 2.0), false, mod)
 
 func _draw_glow() -> void:
 	if sim == null or sim.phase != Sim.PH_VOLLEY:

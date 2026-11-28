@@ -4,6 +4,8 @@ extends Control
 ## Screens: menu, settings, language, shop (balls / cannons / Ad-Free), Ad-Free sheet, support, thanks,
 ## levels, level intro, pause, confirm, upgrade, second chance, results (endless, level won / lost), all clear.
 
+const CardIcon := preload("res://scripts/card_icon.gd")
+const CardsUI := preload("res://scripts/cards_ui.gd")
 const UK := preload("res://scripts/ui_kit.gd")
 const CATALOG := preload("res://scripts/catalog.gd")
 const PV := preload("res://scripts/previews.gd")
@@ -875,14 +877,96 @@ func show_pause() -> void:
 
 func show_upgrade(opts: Array) -> void:
 	_stack.clear()
+	var v2: bool = main.sim.rules >= 2 and main.sim.mode == "endless"
 	_open("upgrade", func(l: Control):
 		UK.dim(l, 0.6)
 		var v := _column(l, 0, 16)
-		v.add_child(UK.title(G.t("choose_upgrade"), 44, 640))
+		v.add_child(UK.title(G.t("choose_card") if v2 else G.t("choose_upgrade"), 44, 640))
 		if int(G.meta.tutorial) >= 4 and int(G.meta.tutorial) < 6:
 			v.add_child(_center(UK.wrap(G.t("tut_upgrade"), 24, 620, UK.TEAL)))
+		var i := 0
 		for id in opts:
-			v.add_child(_center(_upgrade_card(id))))
+			var card := _card_v2(id) if v2 else _upgrade_card(id)
+			v.add_child(_center(card))
+			if v2:
+				# cards deal in one after another
+				card.modulate.a = 0.0
+				card.scale = Vector2(0.85, 0.85)
+				card.pivot_offset = card.custom_minimum_size * 0.5
+				var tw := card.create_tween().set_parallel(true)
+				tw.tween_property(card, "modulate:a", 1.0, 0.18).set_delay(0.07 * i)
+				tw.tween_property(card, "scale", Vector2.ONE, 0.22).set_delay(0.07 * i).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			i += 1
+		if v2:
+			var own := CardsUI.owned(main.sim)
+			if not own.is_empty():
+				v.add_child(_center(UK.label(G.t("cards_owned"), 20, UK.TEAL, 5, "Rubik-Bold")))
+				var row := HBoxContainer.new()
+				row.alignment = BoxContainer.ALIGNMENT_CENTER
+				row.add_theme_constant_override("separation", 6)
+				for o in own:
+					var ic := CardIcon.new()
+					ic.id = String(o[0])
+					ic.rarity = Sim.card_rarity(String(o[0]))
+					ic.custom_minimum_size = Vector2(56, 56)
+					row.add_child(ic)
+				v.add_child(row))
+
+func _card_v2(id: String) -> Control:
+	var s: Sim = main.sim
+	var inf := CardsUI.info(id, s)
+	var rc := CardIcon.rarity_color(String(inf.rarity))
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(660, 188)
+	b.focus_mode = Control.FOCUS_NONE
+	for st in ["normal", "hover", "pressed"]:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.09, 0.13, 0.15, 0.96) if st != "pressed" else Color(0.14, 0.2, 0.22, 0.98)
+		sb.border_color = rc if st == "normal" else rc.lightened(0.3)
+		sb.set_border_width_all(5)
+		sb.set_corner_radius_all(26)
+		sb.shadow_color = Color(rc, 0.35)
+		sb.shadow_size = 12 if id.begins_with("evo:") else 6
+		b.add_theme_stylebox_override(st, sb)
+	b.pressed.connect(func():
+		G.sfx("upgrade")
+		G.vibrate(15)
+		main.pick_upgrade(id))
+	var h := HBoxContainer.new()
+	h.set_anchors_preset(Control.PRESET_FULL_RECT)
+	h.offset_left = 20
+	h.offset_right = -20
+	h.add_theme_constant_override("separation", 18)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(h)
+	var ic := CardIcon.new()
+	ic.id = id
+	ic.rarity = String(inf.rarity)
+	ic.custom_minimum_size = Vector2(132, 132)
+	h.add_child(_center(ic))
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_theme_constant_override("separation", 2)
+	h.add_child(v)
+	var top := HBoxContainer.new()
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var nm := UK.label(String(inf.name), 30)
+	UK.fit_label(nm, 300, 18)
+	top.add_child(nm)
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(sp)
+	top.add_child(UK.label(G.t("rarity_" + String(inf.rarity)).to_upper(), 17, rc, 5, "Rubik-Bold"))
+	v.add_child(top)
+	v.add_child(UK.label(String(inf.level), 21, UK.TEAL, 5))
+	var dl := UK.label(String(inf.desc), 20, Color(0.92, 0.96, 0.94), 4, "Rubik-Bold")
+	dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dl.custom_minimum_size = Vector2(450, 0)
+	v.add_child(dl)
+	return b
 
 func _upgrade_card(id: String) -> Control:
 	var s: Sim = main.sim

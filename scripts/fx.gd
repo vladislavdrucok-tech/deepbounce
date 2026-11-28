@@ -13,6 +13,15 @@ var sparks: Array = []
 var gems: Array = []
 var homers: Array = []
 var floaters: Array = []
+var rings: Array = []          # explosion / nova shock rings (additive)
+var beams: Array = []          # piercing and chain lines
+var critters: Array = []       # creatures that pop out of living stones
+var pops: Array = []           # big centred texts (combo, banners)
+const MAX_PARTS := 260
+const MAX_SPARKS := 220
+const MAX_FLOATERS := 22
+const MAX_CRITTERS := 4
+const LINES := ["OH NO!", "NOT AGAIN!", "HELP ME!", "THAT HURT!", "I'M FREE!", "BYE BYE!", "WHAT WAS THAT?"]
 var debris_tex: Array = []
 var gem_target := Vector2(560, 1230)
 var t := 0.0
@@ -31,6 +40,62 @@ func _ready() -> void:
 
 func clear() -> void:
 	parts.clear(); glows.clear(); arcs.clear(); sparks.clear(); gems.clear(); homers.clear(); floaters.clear()
+	rings.clear(); beams.clear(); critters.clear(); pops.clear()
+
+func _reduced() -> bool:
+	return bool(G.settings.get("reduced_fx", false))
+
+func explosion(p: Vector2, radius_cells: int, block := false) -> void:
+	var r := 92.0 * (radius_cells + 0.5)
+	rings.append({"p": p, "life": 0.0, "max": 0.32, "r": r, "col": Color(1.0, 0.62, 0.25)})
+	glows.append({"tex": "fx/glow_warm", "p": p, "life": 0.0, "max": 0.3, "s": r * 2.2, "a": 0.95})
+	var n := 6 if _reduced() else 14
+	for i in n:
+		if sparks.size() >= MAX_SPARKS:
+			break
+		var ang := randf() * TAU
+		sparks.append({"p": p, "v": Vector2(cos(ang), sin(ang)) * randf_range(300, 700), "life": 0.0, "max": randf_range(0.15, 0.3), "teal": false})
+	if block:
+		break_stone(p, 1, 1, 0)
+
+func nova() -> void:
+	rings.append({"p": Vector2(360, 700), "life": 0.0, "max": 0.55, "r": 900.0, "col": Color(0.65, 0.95, 1.0)})
+
+func ice_shatter(p: Vector2) -> void:
+	for i in (4 if _reduced() else 8):
+		if sparks.size() >= MAX_SPARKS:
+			break
+		var ang := randf() * TAU
+		sparks.append({"p": p, "v": Vector2(cos(ang), sin(ang)) * randf_range(200, 420), "life": 0.0, "max": randf_range(0.12, 0.24), "teal": true})
+	glows.append({"tex": "fx/glow_teal", "p": p, "life": 0.0, "max": 0.2, "s": 90.0, "a": 0.8})
+
+func ember(p: Vector2) -> void:
+	glows.append({"tex": "fx/glow_warm", "p": p, "life": 0.0, "max": 0.35, "s": 80.0, "a": 0.8})
+
+func beam(a: Vector2, b: Vector2, col: Color) -> void:
+	beams.append({"a": a, "b": b, "life": 0.0, "max": 0.18, "col": col})
+
+func critter(p: Vector2, line := "") -> void:
+	if critters.size() >= MAX_CRITTERS or _reduced():
+		return
+	if line == "":
+		line = LINES[randi() % LINES.size()]
+	var hue := randf()
+	critters.append({"p": p, "v": Vector2(randf_range(-160, 160), randf_range(-520, -380)), "r": 0.0, "rv": randf_range(-6, 6),
+		"life": 0.0, "max": 1.5, "line": line, "col": Color.from_hsv(hue, 0.45, 1.0), "bounced": false})
+
+func number(p: Vector2, n: int, crit := false) -> void:
+	if floaters.size() >= MAX_FLOATERS:
+		floaters.remove_at(0)
+	floaters.append({"p": p + Vector2(randf_range(-10, 10), -10), "text": str(n), "life": 0.0, "max": 0.7,
+		"col": Color(1.0, 0.35, 0.3) if crit else Color(1.0, 0.95, 0.8), "size": 34 if crit else 24})
+
+func pop(text: String, col: Color, size := 64, y := 520.0, dur := 1.1) -> void:
+	## A big centred word (combo, boss, evolution, event). The newest replaces older ones at the same height.
+	for q in pops.duplicate():
+		if absf(float(q.y) - y) < 40.0:
+			pops.erase(q)
+	pops.append({"text": text, "col": col, "size": size, "y": y, "life": 0.0, "max": dur})
 
 # ---------------------------------------------------------------- spawners
 
@@ -79,7 +144,9 @@ func float_text(p: Vector2, text: String, col := Color("fff0c8"), size := 30) ->
 
 func _process(dt: float) -> void:
 	t += dt
-	for arr in [parts, glows, arcs, sparks, homers, floaters]:
+	while parts.size() > MAX_PARTS:
+		parts.remove_at(0)
+	for arr in [parts, glows, arcs, sparks, homers, floaters, rings, beams, critters, pops]:
 		var i: int = arr.size() - 1
 		while i >= 0:
 			var q: Dictionary = arr[i]
@@ -94,6 +161,18 @@ func _process(dt: float) -> void:
 	for q in sparks:
 		q.p += q.v * dt
 		q.v *= 0.9
+	for c in critters:
+		c.v.y += 1500.0 * dt
+		c.p += c.v * dt
+		c.r += c.rv * dt
+		if c.p.y > Sim.FLOOR_Y - 24.0 and c.v.y > 0.0:
+			c.p.y = Sim.FLOOR_Y - 24.0
+			c.v.y *= -0.45
+			c.v.x *= 0.7
+			c.rv *= 0.5
+		if c.p.x < Sim.FIELD_X0 + 16.0 or c.p.x > Sim.FIELD_X1 - 16.0:
+			c.v.x = -c.v.x
+			c.p.x = clampf(c.p.x, Sim.FIELD_X0 + 16.0, Sim.FIELD_X1 - 16.0)
 	var arrived := 0
 	var i2 := gems.size() - 1
 	while i2 >= 0:
@@ -139,6 +218,37 @@ func _draw() -> void:
 		draw_set_transform(g.p, g.r, Vector2(pulse, pulse))
 		draw_texture_rect(tex["fx/gem"], Rect2(-gs * 0.36, -gs * 0.5, gs * 0.72, gs), false)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	for c in critters:
+		var k4: float = c.life / c.max
+		var a4 := 1.0 if k4 < 0.75 else (1.0 - (k4 - 0.75) / 0.25)
+		draw_set_transform(c.p, c.r, Vector2.ONE)
+		draw_circle(Vector2.ZERO, 15.0, Color(0.1, 0.05, 0.02, a4))
+		draw_circle(Vector2.ZERO, 13.0, Color(c.col, a4))
+		draw_circle(Vector2(-5, -3), 4.0, Color(1, 1, 1, a4))
+		draw_circle(Vector2(5, -3), 4.0, Color(1, 1, 1, a4))
+		draw_circle(Vector2(-5, -3), 2.0, Color(0, 0, 0, a4))
+		draw_circle(Vector2(5, -3), 2.0, Color(0, 0, 0, a4))
+		draw_arc(Vector2(0, 4), 5.0, 0.2, PI - 0.2, 8, Color(0, 0, 0, a4), 2.0)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		if k4 < 0.8:
+			var fs := 20
+			var w := font.get_string_size(c.line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			var bp: Vector2 = c.p + Vector2(0, -42)
+			bp.x = clampf(bp.x, Sim.FIELD_X0 + w * 0.5 + 12, Sim.FIELD_X1 - w * 0.5 - 12)
+			draw_rect(Rect2(bp - Vector2(w * 0.5 + 10, 22), Vector2(w + 20, 30)), Color(1, 1, 1, 0.92 * a4))
+			draw_colored_polygon(PackedVector2Array([bp + Vector2(-6, 8), bp + Vector2(6, 8), c.p + Vector2(0, -18)]), Color(1, 1, 1, 0.92 * a4))
+			draw_string(font, bp - Vector2(w * 0.5, 0), c.line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.15, 0.08, 0.04, a4))
+	for q in pops:
+		var k5: float = q.life / q.max
+		var sc := 1.0 + 0.35 * maxf(0.0, 1.0 - k5 * 6.0)
+		var a5 := 1.0 if k5 < 0.7 else (1.0 - (k5 - 0.7) / 0.3)
+		var fs2 := int(q.size * sc)
+		var w2 := font.get_string_size(q.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
+		var pos2 := Vector2(360.0 - w2 * 0.5, float(q.y) - 20.0 * k5)
+		draw_string_outline(font, pos2, q.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, 12, Color(0.12, 0.05, 0.02, a5))
+		var col5: Color = q.col
+		col5.a = a5
+		draw_string(font, pos2, q.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, col5)
 	for f in floaters:
 		var k3: float = f.life / f.max
 		var col: Color = f.col
@@ -158,6 +268,17 @@ func _draw_add() -> void:
 		var k2: float = q.life / q.max
 		var col := Color(0.5, 1.0, 0.95, 1.0 - k2) if q.teal else Color(1.0, 0.85, 0.45, 1.0 - k2)
 		add_layer.draw_line(q.p, q.p - q.v.normalized() * 12.0, col, 2.5, true)
+	for q in rings:
+		var k6: float = q.life / q.max
+		var rr: float = q.r * (0.25 + 0.75 * sqrt(k6))
+		var c6: Color = q.col
+		c6.a = 0.85 * (1.0 - k6)
+		add_layer.draw_arc(q.p, rr, 0.0, TAU, 48, c6, 10.0 * (1.0 - k6) + 2.0, true)
+	for q in beams:
+		var k7: float = q.life / q.max
+		var c7: Color = q.col
+		c7.a = 1.0 - k7
+		add_layer.draw_line(q.a, q.b, c7, 5.0 * (1.0 - k7) + 1.0, true)
 	for q in arcs:
 		var k3: float = q.life / q.max
 		var a: Vector2 = q.a

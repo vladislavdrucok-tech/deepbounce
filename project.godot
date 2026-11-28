@@ -25,6 +25,7 @@ G="*res://scripts/game_state.gd"
 Store="*res://scripts/store.gd"
 Ads="*res://scripts/ads.gd"
 Play="*res://scripts/play_services.gd"
+Analytics="*res://scripts/analytics.gd"
 
 [display]
 

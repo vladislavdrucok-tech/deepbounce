@@ -47,6 +47,9 @@ var tut_hit_seen := false
 var qa: Node
 var speed_override := 0      # QA: force a speed (1, 2, 4) to compare outcomes
 var freeze := false          # QA screenshots: the volley stands still, the interface behaves as in flight
+var hitstop := 0.0            # game feel: the volley holds for a few frames on big hits
+var hitstop_cd := 0.0
+var combo_shown := 0          # combo words already shown in this volley
 var perf_frames := 0
 var perf_sum := 0.0
 var perf_worst := 0.0
@@ -728,7 +731,11 @@ func _process(dt: float) -> void:
 			speed = 4
 		if speed_override > 0:
 			speed = speed_override
-		acc += dt * speed
+		hitstop_cd = maxf(0.0, hitstop_cd - dt)
+		if hitstop > 0.0:
+			hitstop -= dt
+		else:
+			acc += dt * speed
 		var steps := 0
 		while acc >= Sim.DT and steps < 16 and sim.phase == Sim.PH_VOLLEY:
 			world.remember_positions()
@@ -762,6 +769,14 @@ func _consume_events() -> void:
 			"hit":
 				var p := Vector2(e.x, e.y)
 				world.hit_block(e.id)
+				if e.get("crit", false):
+					world.fx.number(p, int(e.d), true)
+					world.fx.impact(p, true, false)
+					world.add_shake(0.18)
+					_hitstop(0.045)
+					G.sfx("hit_heavy", -3.0, randf_range(1.15, 1.3), 40)
+				elif int(e.d) >= 3 or _is_boss(int(e.id)):
+					world.fx.number(p, int(e.d))
 				var heavy: bool = e.k == Sim.K_HEAVY
 				world.fx.impact(p, heavy, e.k == Sim.K_ELECTRIC)
 				if heavy:
@@ -773,12 +788,18 @@ func _consume_events() -> void:
 					tut_hit_seen = true
 					_hint_strength(e.id)
 			"break":
-				world.fx.break_stone(Vector2(e.x, e.y), e.w, e.h, e.g)
+				var bp := Vector2(e.x, e.y)
+				var living: bool = world.is_alive(int(e.id))
+				world.fx.break_stone(bp, e.w, e.h, e.g)
 				flying_gems += int(e.g)
 				G.add_crystals(sim.claim())
 				world.add_shake(0.22 * sqrt(float(e.w * e.h)))
-				G.sfx("break", -3.0, randf_range(0.9, 1.08), 50)
+				G.sfx("break", -3.0, randf_range(0.9, 1.08) + 0.03 * mini(combo_shown, 6), 50)
 				G.vibrate(22)
+				world.notify_break(bp)
+				if living and randf() < 0.35:
+					world.fx.critter(bp)
+				_on_break_progress(e)
 			"cleared":
 				# removed by the second chance: crumbles without crystals
 				world.fx.break_stone(Vector2(e.x, e.y), e.w, e.h, 0)
@@ -792,6 +813,7 @@ func _consume_events() -> void:
 			"recall":
 				world.fx.home(Vector2(e.x, e.y), muzzle, sim.ball_kind(e.i), true)
 			"end":
+				combo_shown = 0
 				_on_volley_end()
 			"over":
 				over_timer = 1.1
@@ -799,6 +821,61 @@ func _consume_events() -> void:
 				G.vibrate(220)
 				world.add_shake(1.0)
 				Ads.load_ad("revive")
+			"explode":
+				world.fx.explosion(Vector2(e.x, e.y), int(e.r), e.get("block", false))
+				world.add_shake(0.3 + 0.15 * int(e.r))
+				_hitstop(0.035)
+				G.sfx("break", -1.0, randf_range(0.6, 0.72), 60)
+				G.vibrate(30)
+			"ignite":
+				world.fx.ember(Vector2(e.x, e.y))
+			"ice":
+				world.fx.ice_shatter(Vector2(e.x, e.y))
+				G.sfx("tick", -6.0, randf_range(1.6, 1.9), 40)
+			"heal":
+				world.fx.float_text(Vector2(e.x, e.y - 20), "+", Color("6dff9a"), 30)
+			"split":
+				world.fx.fizzle(Vector2(e.x, e.y))
+			"pierce":
+				world.fx.beam(Vector2(e.x, e.y), Vector2(e.x2, e.y2), Color(0.6, 0.9, 1.0))
+			"chain":
+				world.fx.beam(Vector2(e.x, e.y), Vector2(e.x2, e.y2), Color(0.85, 0.9, 1.0))
+			"ricochet":
+				world.fx.impact(Vector2(e.x, e.y), false, true)
+			"shard", "convert":
+				world.fx.fizzle(Vector2(e.x, e.y))
+			"mystery":
+				world.fx.pop(G.t("mystery_" + String(e.what)), Color("c79bff"), 40, 640.0, 1.2)
+				G.sfx("upgrade", -6.0, 1.2)
+			"boss_spawn":
+				world.fx.pop(G.t("boss_appears", {"name": G.t("boss_" + Sim.BOSS_IDS[int(e.bk) % 3])}), Color("ff7a5a"), 46, 560.0, 2.0)
+				G.sfx("danger", -2.0, 0.8)
+				G.vibrate(80)
+				Analytics.event("boss_encountered", {"boss": Sim.BOSS_IDS[int(e.bk) % 3], "depth": sim.depth})
+			"boss_dead":
+				var dp := Vector2(e.x, e.y)
+				world.fx.explosion(dp, 2, false)
+				world.fx.critter(dp, "I'M FREE!")
+				world.fx.pop(G.t("boss_defeated"), Color("ffd34a"), 56, 560.0, 1.8)
+				world.add_shake(1.0)
+				_hitstop(0.06)
+				G.sfx("upgrade", -1.0, 0.8)
+				G.vibrate(120)
+				Analytics.event("boss_defeated", {"boss": Sim.BOSS_IDS[int(e.bk) % 3], "depth": sim.depth})
+			"boss_phase":
+				world.fx.ember(sim.block_rect(sim.blocks[e.id]).get_center() if sim.blocks.has(e.id) else Vector2(360, 600))
+			"freeze":
+				world.fx.pop(G.t("frozen_turn"), Color("bff4ff"), 40, 640.0, 1.0)
+				G.sfx("tick", -4.0, 0.6)
+			"nova":
+				world.fx.nova()
+				world.add_shake(0.5)
+			"event":
+				world.fx.pop(G.t("event_" + String(e.id)), Color("7dffb0"), 44, 600.0, 2.0)
+				G.sfx("upgrade", -3.0, 1.1)
+			"evolve":
+				world.fx.pop(G.t("evo_" + String(e.id)), Color("ffbf3a"), 50, 560.0, 1.8)
+				Analytics.event("evolution_unlocked", {"id": e.id, "depth": sim.depth})
 			"won":
 				won_timer = 0.9
 				G.sfx("upgrade", -2.0)
@@ -808,6 +885,30 @@ func _consume_events() -> void:
 				world.fx.float_text(Vector2(360, 640), G.t("maxed_bonus", {"n": e.g}), Color("7fe3d6"), 30)
 				G.sfx("upgrade", -4.0)
 	world.sync_blocks()
+
+func _hitstop(sec: float) -> void:
+	## A short hold of the volley on important hits; not more often than every 0.25 s (no stutter in big chains).
+	if hitstop_cd > 0.0 or G.settings.get("reduced_fx", false):
+		return
+	hitstop = maxf(hitstop, sec)
+	hitstop_cd = 0.25
+
+func _is_boss(id: int) -> bool:
+	return int(sim.blocks.get(id, {}).get("t", 0)) == Sim.T_BOSS
+
+func _on_break_progress(e: Dictionary) -> void:
+	## Combo words grow with the stones broken in one volley.
+	var steps: Array = Sim.balance().get("combo", [])
+	var n := sim.v_breaks
+	while combo_shown < steps.size() and n >= int(steps[combo_shown][0]):
+		var word: String = String(steps[combo_shown][1]).to_upper() + "!"
+		var cols := [Color("7dffb0"), Color("7fe3ff"), Color("ffd34a"), Color("ff9a3a"), Color("ff5a5a"), Color("e07bff")]
+		world.fx.pop(word, cols[mini(combo_shown, cols.size() - 1)], 60 + 6 * combo_shown, 470.0, 1.0)
+		G.sfx("upgrade", -6.0 + combo_shown, 1.0 + 0.08 * combo_shown)
+		if combo_shown >= 3:
+			world.add_shake(0.25)
+			G.vibrate(40)
+		combo_shown += 1
 
 func _on_volley_end() -> void:
 	# one line per volley in the log (logcat tag "godot"): how smooth the volley ran on this device
