@@ -17,6 +17,9 @@ var rings: Array = []          # explosion / nova shock rings (additive)
 var beams: Array = []          # piercing and chain lines
 var critters: Array = []       # creatures that pop out of living stones
 var pops: Array = []           # big centred texts (combo, banners)
+var ambient: Array = []        # biome particles: sparkle, snow, ember, bubble, star
+var amb_kind := ""
+var amb_col := Color.WHITE
 const MAX_PARTS := 260
 const MAX_SPARKS := 220
 const MAX_FLOATERS := 22
@@ -44,6 +47,31 @@ func clear() -> void:
 
 func _reduced() -> bool:
 	return bool(G.settings.get("reduced_fx", false))
+
+func set_ambient(kind: String, col: Color) -> void:
+	amb_kind = kind
+	amb_col = col
+	ambient.clear()
+	if kind == "":
+		return
+	var n := 8 if _reduced() else 16
+	for i in n:
+		ambient.append(_amb_particle(true))
+
+func _amb_particle(anywhere: bool) -> Dictionary:
+	var x := randf_range(Sim.FIELD_X0, Sim.FIELD_X1)
+	var y := randf_range(Sim.DANGER_Y, Sim.FLOOR_Y)
+	var v := Vector2.ZERO
+	match amb_kind:
+		"snow":
+			v = Vector2(randf_range(-12, 12), randf_range(30, 60))
+			if not anywhere:
+				y = Sim.DANGER_Y - 10.0
+		"ember", "bubble":
+			v = Vector2(randf_range(-10, 10), -randf_range(30, 70))
+			if not anywhere:
+				y = Sim.FLOOR_Y + 10.0
+	return {"p": Vector2(x, y), "v": v, "ph": randf() * TAU, "s": randf_range(2.0, 5.0), "life": 0.0}
 
 func explosion(p: Vector2, radius_cells: int, block := false) -> void:
 	var r := 92.0 * (radius_cells + 0.5)
@@ -161,6 +189,13 @@ func _process(dt: float) -> void:
 	for q in sparks:
 		q.p += q.v * dt
 		q.v *= 0.9
+	for i in ambient.size():
+		var a: Dictionary = ambient[i]
+		a.life += dt
+		a.ph += dt * 2.0
+		a.p += a.v * dt + Vector2(sin(a.ph) * 8.0 * dt, 0)
+		if a.p.y < Sim.DANGER_Y - 20.0 or a.p.y > Sim.FLOOR_Y + 20.0 or (amb_kind in ["sparkle", "star"] and a.life > 4.0):
+			ambient[i] = _amb_particle(amb_kind in ["sparkle", "star"])
 	for c in critters:
 		c.v.y += 1500.0 * dt
 		c.p += c.v * dt
@@ -268,6 +303,17 @@ func _draw_add() -> void:
 		var k2: float = q.life / q.max
 		var col := Color(0.5, 1.0, 0.95, 1.0 - k2) if q.teal else Color(1.0, 0.85, 0.45, 1.0 - k2)
 		add_layer.draw_line(q.p, q.p - q.v.normalized() * 12.0, col, 2.5, true)
+	for a in ambient:
+		var al := 0.5 + 0.5 * sin(a.ph * 1.5)
+		var col := Color(amb_col, 0.35 + 0.35 * al)
+		match amb_kind:
+			"sparkle", "star":
+				add_layer.draw_line(a.p - Vector2(a.s * 1.5, 0), a.p + Vector2(a.s * 1.5, 0), col, 1.5, true)
+				add_layer.draw_line(a.p - Vector2(0, a.s * 1.5), a.p + Vector2(0, a.s * 1.5), col, 1.5, true)
+			"bubble":
+				add_layer.draw_arc(a.p, a.s * 1.4, 0, TAU, 10, Color(amb_col, 0.45), 1.5, true)
+			_:
+				add_layer.draw_circle(a.p, a.s * 0.7, col)
 	for q in rings:
 		var k6: float = q.life / q.max
 		var rr: float = q.r * (0.25 + 0.75 * sqrt(k6))

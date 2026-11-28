@@ -144,12 +144,58 @@ func apply_pending() -> void:
 	if pending_ball != "":
 		set_ball_skin(pending_ball, true)
 
+# Endless biomes (v0.2): palette, wall decor and ambient particles change with depth; the first one keeps the
+# classic mine colours. Thresholds come from config/balance.json "biomes".
+const BIOMES := [
+	{"id": "crystal", "bg": "ffffff", "wall": "ffffff", "ground": "ffffff", "light": "ffcc8c", "decor": "crystal", "amb": "sparkle", "acol": "9ffff0", "rock": "ffffff"},
+	{"id": "frozen", "bg": "bcdcff", "wall": "cfe0f6", "ground": "d6e8fa", "light": "c8f4ff", "decor": "crystal", "amb": "snow", "acol": "ffffff", "rock": "d6e4fa"},
+	{"id": "lava", "bg": "ffa486", "wall": "eaa28a", "ground": "dc9472", "light": "ff8040", "decor": "heart", "amb": "ember", "acol": "ffb050", "rock": "ffc6ae"},
+	{"id": "toxic", "bg": "b0e8a4", "wall": "b0d6a6", "ground": "a2c896", "light": "9cff6a", "decor": "water", "amb": "bubble", "acol": "c0ff80", "rock": "d2eec2"},
+	{"id": "void", "bg": "8a7ab0", "wall": "9288b0", "ground": "84789e", "light": "c08cff", "decor": "obsidian", "amb": "star", "acol": "e8d4ff", "rock": "cdbce8"},
+]
+var biome_i := -1
+
+func set_biome(depth: int) -> bool:
+	## Palette for this depth, blending into the next biome over the 6 m before it. Returns true when a new
+	## biome has just been entered (for the banner).
+	var bs: Array = Sim.balance().get("biomes", [])
+	var bi := 0
+	for i in bs.size():
+		if depth >= int(bs[i].from):
+			bi = i
+	bi = mini(bi, BIOMES.size() - 1)
+	var k := 0.0
+	if bi + 1 < bs.size() and bi + 1 < BIOMES.size():
+		var nt := int(bs[bi + 1].from)
+		k = clampf(float(depth - (nt - 6)) / 6.0, 0.0, 1.0)
+	var a: Dictionary = BIOMES[bi]
+	var b: Dictionary = BIOMES[mini(bi + 1, BIOMES.size() - 1)]
+	theme_id = -1
+	bg.modulate = Color(a.bg).lerp(Color(b.bg), k)
+	for w in walls:
+		w.modulate = wall_shade(w.get_meta("k", 0)) * Color(a.wall).lerp(Color(b.wall), k)
+	ground.modulate = Color(a.ground).lerp(Color(b.ground), k)
+	spill.modulate = Color(Color(a.light).lerp(Color(b.light), k), 0.10)
+	blocks_root.modulate = Color(a.rock).lerp(Color(b.rock), k)
+	var entered := bi != biome_i
+	if entered:
+		var first := biome_i < 0
+		biome_i = bi
+		_decor(String(a.decor), 950 + bi)
+		fx.set_ambient(String(a.amb), Color(a.acol))
+		return not first
+	return false
+
 func set_theme(chapter: int) -> void:
 	## Level chapters change the palette of the shaft, walls and ground and add their decor along the walls.
 	chapter = clampi(chapter, 0, THEMES.size() - 1)
 	if chapter == theme_id:
 		return
 	theme_id = chapter
+	biome_i = -1
+	blocks_root.modulate = Color.WHITE
+	if fx:
+		fx.set_ambient("", Color.WHITE)
 	var th: Dictionary = THEMES[chapter]
 	bg.modulate = Color(th.bg)
 	for w in walls:
@@ -158,17 +204,20 @@ func set_theme(chapter: int) -> void:
 		w.modulate = base * Color(th.wall)
 	ground.modulate = Color(th.ground)
 	spill.modulate = Color(Color(th.light), 0.10)
+	_decor(String(th.decor), 900 + chapter)
+
+func _decor(prefix: String, seed_n: int) -> void:
 	for c in decor_root.get_children():
 		c.queue_free()
-	if th.decor == "":
+	if prefix == "":
 		return
 	# decor sprites scroll with the walls; positions are fixed per chapter
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 900 + chapter
+	rng.seed = seed_n
 	for i in 14:
 		var side := i % 2
 		var spr := Sprite2D.new()
-		spr.texture = load(ART + "themes/%s_%d.png" % [th.decor, rng.randi() % 3])
+		spr.texture = load(ART + "themes/%s_%d.png" % [prefix, rng.randi() % 3])
 		spr.scale = Vector2(0.5, 0.5) * rng.randf_range(0.8, 1.15)
 		spr.flip_h = side == 1
 		var x := Sim.FIELD_X0 - 18.0 if side == 0 else Sim.FIELD_X1 + 18.0

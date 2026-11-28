@@ -98,6 +98,8 @@ func _ready() -> void:
 	else:
 		sim.new_run(12345)
 	world.set_theme(chapter_of(level))
+	if sim.mode == "endless":
+		world.set_biome(sim.depth)
 	world.aim_angle = sim.aim
 	world.sync_blocks(true)
 	world.scroll = sim.depth * Sim.CELL
@@ -323,6 +325,8 @@ func _enter_game() -> void:
 	world.fx.clear()
 	world.clear_blocks()
 	world.set_theme(chapter_of(level))
+	if sim.mode == "endless":
+		world.set_biome(sim.depth)
 	world.sync_blocks(true)
 	world.aim_angle = sim.aim
 	world.scroll = sim.depth * Sim.CELL
@@ -918,6 +922,8 @@ func _on_volley_end() -> void:
 	perf_sum = 0.0
 	perf_worst = 0.0
 	world.apply_pending()
+	if sim.mode == "endless" and world.set_biome(sim.depth):
+		world.fx.pop(G.t("biome_" + String(world.BIOMES[world.biome_i].id)), Color("ffe9b0"), 46, 600.0, 2.2)
 	world.scroll_target = sim.depth * Sim.CELL
 	world.sync_blocks()
 	world.danger = sim.danger_level()

@@ -1221,5 +1221,13 @@ func _v2_showcase() -> void:
 	main.pick_upgrade(s.upgrade_opts[0])
 	await frames(10)
 	check(s.evo.has("inferno") or s.level_of(s.upgrade_opts[0] if s.upgrade_opts.size() > 0 else "") >= 0, "a card can be picked")
+	main.screens.close()
+	var names: Array = []
+	for d in [0, 55, 105, 155, 205]:
+		main.world.set_biome(d)
+		names.append(main.world.BIOMES[main.world.biome_i].id)
+		await frames(40)
+		await shot("v2_05_biome_%03d" % d)
+	check(names == ["crystal", "frozen", "lava", "toxic", "void"], "five biomes by depth", str(names))
 	G.reset_defaults()
 	G.save_game()
