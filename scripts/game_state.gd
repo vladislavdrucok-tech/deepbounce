@@ -17,7 +17,7 @@ const VERSION := "1.2.2"
 const SAVE_VERSION := 4
 const FIRST_CLEAR := [20, 25, 30, 35, 40]     # first-clear bonus per chapter (levels 1-10, 11-20, …)
 
-var settings := {"lang": "en", "lang_set": false, "sound": true, "music": true, "vibration": true, "shake": 2, "reduced_fx": false}
+var settings := {"lang": "en", "lang_set": false, "sound": true, "music": true, "vibration": true, "shake": 2, "reduced_fx": false, "fps30": false}
 var meta := {"crystals": 0, "best": 0, "tutorial": 0, "runs": 0, "broken": 0, "spent": 0, "last_finished": "", "review_n": 0, "review_t": 0}
 var cos := {"balls": ["classic"], "ball": "classic", "cannons": ["classic"], "cannon": "classic"}
 var ent := {"no_ads": false, "products": [], "absent": {}}   # permanent Google Play products confirmed for this profile;
@@ -29,6 +29,8 @@ var levels := {"unlocked": 1, "stars": {}, "first": {}, "best_volleys": {}}
 var support := {"count": 0, "thanks": 0}
 var run: Dictionary = {}          # Sim.to_dict() of the run / level attempt in progress, or empty
 var result: Dictionary = {}       # results screen of the last finished run / attempt until it is closed
+# v0.2 progression (optional key "prog" in the same save format 4: older versions simply ignore it)
+var prog := {}
 var migrated_from := 0            # save version found on disk when it was older than SAVE_VERSION
 var test_no_save := false         # tests: never touch the real save file
 
@@ -201,7 +203,9 @@ func finish_run(sim: Sim, level: Dictionary = {}) -> Dictionary:
 	var res := {"id": sim.run_id, "mode": sim.mode, "won": sim.phase == Sim.PH_WON, "depth": sim.depth,
 		"record": false, "gems": sim.run_gems, "bonus": 0, "broken": int(sim.stats.destroyed), "volleys": sim.volleys,
 		"stars": 0, "first": false, "level_id": sim.level_id, "level_n": int(level.get("n", 0)), "doubled": false,
-		"revived": sim.revive_used, "rewarded_seen": sim.rewarded_seen}
+		"revived": sim.revive_used, "rewarded_seen": sim.rewarded_seen,
+		"best_combo": int(sim.stats.get("best_combo", 0)), "bosses": int(sim.stats.get("bosses", 0)),
+		"secs": int(sim.play_secs), "rules": sim.rules, "best_before": int(meta.best)}
 	if sim.mode == "endless":
 		res.record = sim.depth > meta.best
 		meta.best = maxi(meta.best, sim.depth)
@@ -232,6 +236,11 @@ func finish_run(sim: Sim, level: Dictionary = {}) -> Dictionary:
 				res["all_clear"] = true
 	meta.runs += 1
 	meta.broken += int(sim.stats.destroyed)
+	if sim.mode == "endless":
+		quest_add("play_runs")
+		quest_max("reach_depth", sim.depth)
+	Analytics.event("run_end", {"mode": sim.mode, "depth": sim.depth, "volleys": sim.volleys, "won": res.won,
+		"bosses": int(sim.stats.get("bosses", 0)), "secs": int(sim.play_secs)})
 	meta.last_finished = sim.run_id
 	ads.finished_total = int(ads.finished_total) + 1
 	ads.since_runs = int(ads.since_runs) + 1
@@ -271,7 +280,7 @@ func save_game() -> bool:
 	if test_no_save:
 		return true
 	var data := {"v": SAVE_VERSION, "settings": settings, "meta": meta, "cos": cos, "ent": ent, "purchases": purchases,
-		"rewards": rewards, "ads": ads, "levels": levels, "support": support, "run": run, "result": result}
+		"rewards": rewards, "ads": ads, "levels": levels, "support": support, "run": run, "result": result, "prog": prog}
 	var text := JSON.stringify(data, "", true, true)
 	var tmp := SAVE_PATH + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
@@ -302,7 +311,7 @@ func load_game() -> bool:
 	return false
 
 func reset_defaults() -> void:
-	settings = {"lang": "en", "lang_set": false, "sound": true, "music": true, "vibration": true, "shake": 2, "reduced_fx": false}
+	settings = {"lang": "en", "lang_set": false, "sound": true, "music": true, "vibration": true, "shake": 2, "reduced_fx": false, "fps30": false}
 	meta = {"crystals": 0, "best": 0, "tutorial": 0, "runs": 0, "broken": 0, "spent": 0, "last_finished": "", "review_n": 0, "review_t": 0}
 	cos = {"balls": ["classic"], "ball": "classic", "cannons": ["classic"], "cannon": "classic"}
 	ent = {"no_ads": false, "products": [], "absent": {}}
@@ -313,6 +322,14 @@ func reset_defaults() -> void:
 	support = {"count": 0, "thanks": 0}
 	run = {}
 	result = {}
+	prog = default_prog()
+
+static func default_prog() -> Dictionary:
+	var ws := {}
+	for k in Sim.META_IDS:
+		ws[k] = 0
+	return {"workshop": ws, "quests": {"day": "", "list": [], "salt": 0, "claimed": []}, "coll": {"blocks": {}, "bosses": {}, "evos": {}},
+		"rec": {"best_combo": 0, "bosses": 0, "evolutions": 0}, "seen": {}}
 
 func apply_data(data: Dictionary) -> void:
 	reset_defaults()
@@ -322,6 +339,8 @@ func apply_data(data: Dictionary) -> void:
 			settings[k] = s[k]
 	settings.shake = int(settings.shake)
 	settings.reduced_fx = bool(settings.reduced_fx)
+	settings.fps30 = bool(settings.get("fps30", false))
+	apply_fps()
 	settings.lang_set = bool(settings.lang_set)
 	if not I18N.codes().has(String(settings.lang)):
 		settings.lang = "en"
@@ -369,6 +388,172 @@ func apply_data(data: Dictionary) -> void:
 	run = r if typeof(r) == TYPE_DICTIONARY else {}
 	var rs = data.get("result", {})
 	result = rs if typeof(rs) == TYPE_DICTIONARY else {}
+	_apply_prog(data.get("prog", {}))
+
+func _apply_prog(p) -> void:
+	## v0.2 progression, validated field by field (a damaged or foreign value falls back to the default).
+	prog = default_prog()
+	if not (p is Dictionary):
+		return
+	var ws = p.get("workshop", {})
+	if ws is Dictionary:
+		var mb: Dictionary = Sim.balance().meta
+		for k in Sim.META_IDS:
+			prog.workshop[k] = clampi(int(ws.get(k, 0)), 0, int(mb.get(k, {}).get("max", 0)))
+	var q = p.get("quests", {})
+	if q is Dictionary and q.get("list", null) is Array:
+		prog.quests = {"day": String(q.get("day", "")), "list": [], "salt": int(q.get("salt", 0)), "claimed": []}
+		var cl = q.get("claimed", [])
+		if cl is Array:
+			for x in cl:
+				prog.quests.claimed.append(String(x))
+		for e in q.list:
+			if e is Dictionary and e.has("id"):
+				prog.quests.list.append({"id": String(e.id), "type": String(e.get("type", "")), "target": int(e.get("target", 1)),
+					"reward": int(e.get("reward", 0)), "progress": int(e.get("progress", 0)), "claimed": bool(e.get("claimed", false))})
+	var c = p.get("coll", {})
+	if c is Dictionary:
+		for k in ["blocks", "bosses", "evos"]:
+			var src = c.get(k, {})
+			if src is Dictionary:
+				for kk in src:
+					prog.coll[k][String(kk)] = int(src[kk])
+	var r = p.get("rec", {})
+	if r is Dictionary:
+		for k in prog.rec:
+			prog.rec[k] = int(r.get(k, 0))
+	var sn = p.get("seen", {})
+	if sn is Dictionary:
+		for k in sn:
+			prog.seen[String(k)] = bool(sn[k])
+
+func first_time(key: String) -> bool:
+	## True once per profile (tutorial hints of the v0.2 mechanics).
+	if bool(prog.seen.get(key, false)):
+		return false
+	prog.seen[key] = true
+	return true
+
+# ---------------------------------------------------------------- v0.2: workshop (meta progress)
+
+func workshop_level(id: String) -> int:
+	return int(prog.workshop.get(id, 0))
+
+func workshop_max(id: String) -> int:
+	return int(Sim.balance().meta.get(id, {}).get("max", 0))
+
+func workshop_cost(id: String) -> int:
+	var m: Dictionary = Sim.balance().meta.get(id, {})
+	return int(round(float(m.get("base", 100)) * pow(float(m.get("growth", 2.0)), workshop_level(id))))
+
+func buy_workshop(id: String) -> bool:
+	## Crystals and the new level are written together (one save). Refused at max level or without crystals.
+	if not Sim.META_IDS.has(id) or workshop_level(id) >= workshop_max(id):
+		return false
+	var cost := workshop_cost(id)
+	if int(meta.crystals) < cost:
+		return false
+	meta.crystals = int(meta.crystals) - cost
+	meta.spent = int(meta.spent) + cost
+	prog.workshop[id] = workshop_level(id) + 1
+	save_game()
+	wallet_changed.emit()
+	profile_changed.emit()
+	return true
+
+func workshop_meta() -> Dictionary:
+	return prog.workshop.duplicate()
+
+# ---------------------------------------------------------------- v0.2: daily quests
+
+func today_key() -> String:
+	return Time.get_date_string_from_system()
+
+func quests_today() -> Array:
+	## Three quests per local day. Not done quests simply expire: nothing is lost by skipping a day.
+	var day := today_key()
+	if String(prog.quests.day) != day or Array(prog.quests.list).is_empty():
+		if int(prog.quests.get("salt", 0)) == 0:
+			prog.quests.salt = randi() % 1000000 + 1
+		var pool: Dictionary = Sim.balance().quests.pool
+		var types := pool.keys()
+		types.sort()
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(day) ^ int(prog.quests.salt)
+		var list: Array = []
+		var n := int(Sim.balance().quests.get("per_day", 3))
+		while list.size() < n and not types.is_empty():
+			var ty: String = types[rng.randi_range(0, types.size() - 1)]
+			types.erase(ty)
+			var spec: Dictionary = pool[ty]
+			var tier := rng.randi_range(0, Array(spec.targets).size() - 1)
+			var qid := "%s:%s" % [day, ty]
+			var was := Array(prog.quests.get("claimed", [])).has(qid)   # clock moved back and forth: never pays twice
+			list.append({"id": qid, "type": ty, "target": int(spec.targets[tier]), "reward": int(spec.reward[tier]),
+				"progress": int(spec.targets[tier]) if was else 0, "claimed": was})
+		prog.quests = {"day": day, "list": list, "salt": int(prog.quests.salt), "claimed": Array(prog.quests.get("claimed", []))}
+		save_game()
+	return prog.quests.list
+
+func quest_add(ty: String, amount := 1) -> void:
+	for q in quests_today():
+		if q.type == ty and not q.claimed:
+			q.progress = mini(int(q.target), int(q.progress) + amount)
+
+func quest_max(ty: String, value: int) -> void:
+	for q in quests_today():
+		if q.type == ty and not q.claimed:
+			q.progress = mini(int(q.target), maxi(int(q.progress), value))
+
+func quests_claimable() -> int:
+	var n := 0
+	for q in quests_today():
+		if not q.claimed and int(q.progress) >= int(q.target):
+			n += 1
+	return n
+
+func claim_quest(id: String) -> int:
+	## Pays a finished quest exactly once: the claimed flag and the crystals are written by one save.
+	for q in quests_today():
+		if q.id == id:
+			if q.claimed or int(q.progress) < int(q.target):
+				return 0
+			q.claimed = true
+			var cl: Array = prog.quests.claimed
+			cl.append(String(q.id))
+			while cl.size() > 60:
+				cl.remove_at(0)
+			meta.crystals = int(meta.crystals) + int(q.reward)
+			save_game()
+			wallet_changed.emit()
+			Analytics.event("daily_quest_completed", {"type": q.type})
+			return int(q.reward)
+	return 0
+
+# ---------------------------------------------------------------- v0.2: collection and records
+
+func note_break(ty: int) -> void:
+	if ty != Sim.T_NORMAL:
+		var k := str(ty)
+		prog.coll.blocks[k] = int(prog.coll.blocks.get(k, 0)) + 1
+		if ty != Sim.T_SHARD and ty != Sim.T_BOSS:
+			quest_add("special_blocks")
+	quest_add("break_stones")
+
+func note_boss(kind: int) -> void:
+	var k := str(kind)
+	prog.coll.bosses[k] = int(prog.coll.bosses.get(k, 0)) + 1
+	prog.rec.bosses = int(prog.rec.bosses) + 1
+	quest_add("defeat_bosses")
+
+func note_evolution(id: String) -> void:
+	prog.coll.evos[id] = int(prog.coll.evos.get(id, 0)) + 1
+	prog.rec.evolutions = int(prog.rec.evolutions) + 1
+	quest_add("evolve")
+
+func note_combo(n: int) -> void:
+	prog.rec.best_combo = maxi(int(prog.rec.best_combo), n)
+	quest_max("combo", n)
 
 static func migrate(data: Dictionary) -> Dictionary:
 	## Older saves keep everything: the run with its exact stones (it becomes an endless run), the record,
@@ -492,6 +677,10 @@ func sfx(name: String, vol_db := 0.0, pitch := 1.0, min_gap_ms := 25) -> void:
 	p.volume_db = vol_db
 	p.pitch_scale = pitch
 	p.play()
+
+func apply_fps() -> void:
+	## Battery saver: 30 frames per second (the simulation runs on fixed steps, so the game plays the same).
+	Engine.max_fps = 30 if bool(settings.get("fps30", false)) else 0
 
 func vibrate(ms: int) -> void:
 	if settings.vibration and OS.has_feature("mobile"):

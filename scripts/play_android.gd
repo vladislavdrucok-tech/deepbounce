@@ -43,3 +43,7 @@ func refresh_insets() -> void:
 
 func smallest_width_dp() -> int:
 	return int(p.smallestWidthDp())
+
+func share_image(path: String, text: String) -> bool:
+	var r = p.shareImage(path, text)
+	return r == true

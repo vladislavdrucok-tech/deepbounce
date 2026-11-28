@@ -135,6 +135,39 @@ class DeepBouncePlay(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun smallestWidthDp(): Int = activity?.resources?.configuration?.smallestScreenWidthDp ?: -1
 
+    /**
+     * Opens the Android share sheet for a PNG made by the game (a run result card) in the app's internal files,
+     * offered through the FileProvider of the Godot template (authority "<package>.fileprovider"). No data leaves
+     * the device unless the player chooses an app in the share sheet.
+     */
+    @UsedByGodot
+    fun shareImage(path: String, text: String): Boolean {
+        val act = activity ?: return false
+        return try {
+            val file = java.io.File(path)
+            if (!file.exists()) return false
+            val uri = androidx.core.content.FileProvider.getUriForFile(act, act.packageName + ".fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, text)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, null)
+            act.runOnUiThread {
+                try {
+                    act.startActivity(chooser)
+                } catch (e: ActivityNotFoundException) {
+                    Log.w(tag, "no app to share with", e)
+                }
+            }
+            true
+        } catch (e: Throwable) {
+            Log.e(tag, "share failed", e)
+            false
+        }
+    }
+
     // ---------------------------------------------------------------- Play Games
 
     @UsedByGodot

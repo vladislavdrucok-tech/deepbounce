@@ -56,3 +56,6 @@ func refresh_insets() -> void:
 
 func smallest_width_dp() -> int:
 	return -1
+
+func share_image(_path: String, _text: String) -> bool:
+	return false

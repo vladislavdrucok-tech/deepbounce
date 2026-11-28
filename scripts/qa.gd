@@ -78,6 +78,8 @@ func _run() -> void:
 			await _skins()
 		"v2":
 			await _v2_showcase()
+		"perf2":
+			await _perf2()
 		"store":
 			await _store()
 		"s29":
@@ -251,8 +253,10 @@ func _tour() -> void:
 		main.screens.show_level_lost()
 		await shot(lang + "_16_level_lost")
 		G.result = {"id": "qa-%s-e" % lang, "mode": "endless", "won": false, "depth": 37, "record": true, "gems": 64, "bonus": 0,
-			"broken": 51, "volleys": 30, "stars": 0, "first": false, "level_id": "", "level_n": 0, "doubled": false, "revived": false, "rewarded_seen": false}
+			"broken": 51, "volleys": 30, "stars": 0, "first": false, "level_id": "", "level_n": 0, "doubled": false, "revived": false, "rewarded_seen": false,
+			"rules": 2, "best_combo": 23, "bosses": 3, "secs": 412}
 		main.screens.show_gameover()
+		await frames(20)
 		await shot(lang + "_17_endless_results")
 		G.result.doubled = true
 		main.screens.show_gameover()
@@ -276,7 +280,9 @@ func _tour() -> void:
 		await frames(4)
 		await shot(lang + "_21_info_series")
 		main.hud.hide_info()
-		main.screens.show_upgrade(["balls", "heavy", "electric"])
+		main.sim.ups = {"fire": 2, "split": 2}
+		main.screens.show_upgrade(["evo:inferno", "critical", "bomb"])
+		await frames(20)
 		await shot(lang + "_22_upgrade")
 		main.screens.show_pause()
 		await shot(lang + "_23_pause_endless")
@@ -286,6 +292,25 @@ func _tour() -> void:
 		await shot(lang + "_24_revive_endless")
 		main.screens.confirm(G.t("new_run_q"), func(): pass)
 		await shot(lang + "_25_confirm")
+		main.screens.close()
+		# v0.2 screens: workshop, quests, collection
+		G.prog = G.default_prog()
+		G.prog.workshop.start_balls = 2
+		G.prog.workshop.power = 1
+		G.prog.coll.blocks = {"1": 4, "3": 9, "7": 2}
+		G.prog.coll.bosses = {"0": 2}
+		G.prog.coll.evos = {"inferno": 1}
+		G.meta.crystals = 640
+		main.screens.show_workshop()
+		await shot(lang + "_26_workshop")
+		G.quests_today()
+		var ql: Array = G.prog.quests.list
+		ql[0].progress = ql[0].target
+		ql[1].progress = int(ql[1].target) / 2
+		main.screens.show_quests()
+		await shot(lang + "_27_quests")
+		main.screens.show_collection()
+		await shot(lang + "_28_collection")
 		main.screens.close()
 	log_line("missing keys: %s" % str(I18N.missing.keys()))
 	G.test_no_save = false
@@ -503,6 +528,8 @@ func physics_hash() -> int:
 	## The end state of a volley without run_id, the random id every new run gets (for rewards and ads).
 	var d: Dictionary = main.sim.to_dict()
 	d.erase("run_id")
+	if d.has("v2"):
+		d.v2.erase("secs")   # play time depends on how many frames ran, not on the rules
 	return hash(JSON.stringify(d, "", true, true))
 
 func _speed() -> void:
@@ -1229,5 +1256,55 @@ func _v2_showcase() -> void:
 		await frames(40)
 		await shot("v2_05_biome_%03d" % d)
 	check(names == ["crystal", "frozen", "lava", "toxic", "void"], "five biomes by depth", str(names))
+	G.reset_defaults()
+	G.save_game()
+
+
+# ---------------------------------------------------------------- v0.2 worst case: everything at once
+
+func _perf2() -> void:
+	## 48 balls with every card and evolution at max, a deep field full of stones (special ones too): frame
+	## times with rendering, effects, living stones and up to 96 split balls.
+	G.meta.tutorial = 6
+	main.start_new_run(4040)
+	var s: Sim = main.sim
+	s.depth = 120
+	s.top = 120
+	s._ensure_rows()
+	s.balls = 48
+	s.ups = {"split": 3, "bomb": 3, "lightning": 3, "fire": 3, "piercing": 3, "critical": 3, "ricochet": 3, "magnet": 3, "frost": 3, "multiball": 5}
+	s.evo = Sim.EVO_IDS.duplicate()
+	main.world.clear_blocks()
+	main.world.sync_blocks(true)
+	await frames(10)
+	var all_times: Array = []
+	var max_live := 0
+	for v in 3:
+		if s.phase != Sim.PH_AIM:
+			if s.phase == Sim.PH_UPGRADE:
+				main.pick_upgrade(s.upgrade_opts[0])
+			else:
+				break
+		main._fire(0.5 + 0.8 * v)
+		var n := 0
+		while s.phase == Sim.PH_VOLLEY and n < 4000:
+			var t1 := Time.get_ticks_usec()
+			await get_tree().process_frame
+			all_times.append((Time.get_ticks_usec() - t1) / 1000.0)
+			max_live = maxi(max_live, s.flying_count())
+			n += 1
+			if v == 0 and n == 90:
+				await shot("perf2_chaos")
+		await frames(20)
+	all_times.sort()
+	var avg := 0.0
+	for x in all_times:
+		avg += x
+	avg /= maxf(1.0, all_times.size())
+	var p95: float = all_times[int(all_times.size() * 0.95)] if all_times.size() > 0 else 0.0
+	log_line("perf2: %d frames, avg %.2f ms, p95 %.2f ms, max %.2f ms, live balls max %d" % [all_times.size(), avg, p95,
+		all_times[-1] if all_times.size() > 0 else 0.0, max_live])
+	check(all_times.size() > 0 and s.phase != Sim.PH_VOLLEY, "the worst-case volleys end")
+	check(max_live <= int(Sim.balance().caps.max_live_balls), "live balls stay under the cap", str(max_live))
 	G.reset_defaults()
 	G.save_game()

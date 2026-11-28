@@ -152,6 +152,7 @@ var last_boss := 0
 var bosses_seen := 0
 var tmp_balls := 0
 var tmp_left := 0
+var play_secs := 0.0        # active play time of this run (results screen), not part of the rules
 
 # --- current volley ---
 var v_tick := 0
@@ -252,6 +253,7 @@ func _reset_v2(rules_in: int, meta_in: Dictionary) -> void:
 	bosses_seen = 0
 	tmp_balls = 0
 	tmp_left = 0
+	play_secs = 0.0
 	stats["bosses"] = 0
 	stats["best_combo"] = 0
 	stats["special"] = 0
@@ -2292,7 +2294,7 @@ func to_dict() -> Dictionary:
 		d["v2"] = {"ups": ups.duplicate(), "evo": evo.duplicate(), "meta": meta.duplicate(), "spd": spd, "rnd": rnd_n,
 			"crit": crit_n, "breaks": breaks_n, "prog": up_prog, "frozen": frozen, "ev": event_id, "ev_left": event_left,
 			"ev_cd": event_cd, "boss_due": boss_due, "last_boss": last_boss, "bosses": bosses_seen, "tmp": tmp_balls,
-			"tmp_left": tmp_left}
+			"tmp_left": tmp_left, "secs": int(play_secs)}
 	if mode == "level":
 		d["level"] = {"id": level_id, "ver": level_ver, "queue": level_queue.duplicate(true), "total": level_total}
 	if phase == PH_VOLLEY:
@@ -2366,6 +2368,7 @@ func from_dict(d: Dictionary) -> void:
 	bosses_seen = int(v2.get("bosses", 0))
 	tmp_balls = int(v2.get("tmp", 0))
 	tmp_left = int(v2.get("tmp_left", 0))
+	play_secs = float(v2.get("secs", 0))
 	level_id = ""
 	level_ver = 0
 	level_queue = []

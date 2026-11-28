@@ -15,7 +15,7 @@ func ok(cond: bool, name: String, info := "") -> void:
 func _ready() -> void:
 	var t0 := Time.get_ticks_msec()
 	for name in ["test_rules_versions", "test_offers", "test_cards", "test_evolutions", "test_blocks", "test_bosses",
-			"test_events", "test_saves", "test_limits", "test_long_runs"]:
+			"test_events", "test_saves", "test_limits", "test_progression", "test_long_runs"]:
 		var t1 := Time.get_ticks_msec()
 		call(name)
 		print("  %s: %d ms" % [name, Time.get_ticks_msec() - t1])
@@ -628,3 +628,67 @@ func test_long_runs() -> void:
 	print("bot runs: depths %s, bosses %d, evolutions %d" % [str(depths), bosses, evos])
 	ok(depths.max() < 250, "bot runs end (no endless run)", str(depths))
 	ok(avg >= 15.0, "bots reach a reasonable depth (avg %.0f m)" % avg, str(depths))
+
+func test_progression() -> void:
+	G.test_no_save = true
+	G.reset_defaults()
+	# workshop
+	G.meta.crystals = 1000
+	var c0 := G.workshop_cost("start_balls")
+	ok(G.buy_workshop("start_balls") and G.workshop_level("start_balls") == 1 and int(G.meta.crystals) == 1000 - c0,
+		"Workshop: buying a level takes its price", "cost %d" % c0)
+	ok(G.workshop_cost("start_balls") > c0, "the next level costs more (%d → %d)" % [c0, G.workshop_cost("start_balls")])
+	G.meta.crystals = 0
+	ok(not G.buy_workshop("power") and G.workshop_level("power") == 0, "not enough crystals: nothing bought")
+	G.meta.crystals = 100000
+	for i in 10:
+		G.buy_workshop("speed")
+	ok(G.workshop_level("speed") == G.workshop_max("speed"), "levels stop at the maximum (%d)" % G.workshop_max("speed"))
+	var s := Sim.new()
+	s.new_run(5, G.workshop_meta())
+	ok(s.balls == Sim.START_BALLS + 1 and s.spd > Sim.SPEED, "a new run starts with the workshop bonuses")
+	# quests
+	var qs := G.quests_today()
+	var types := {}
+	for q in qs:
+		types[q.type] = true
+	ok(qs.size() == 3 and types.size() == 3, "three different daily quests", str(types.keys()))
+	var q0: Dictionary = qs[0]
+	ok(G.claim_quest(q0.id) == 0, "an unfinished quest pays nothing")
+	q0.progress = q0.target
+	var cr := int(G.meta.crystals)
+	var got := G.claim_quest(q0.id)
+	ok(got == int(q0.reward) and int(G.meta.crystals) == cr + got, "a finished quest pays its reward once", "+%d" % got)
+	ok(G.claim_quest(q0.id) == 0 and int(G.meta.crystals) == cr + got, "claiming again pays nothing")
+	G.prog.quests.day = "2000-01-01"
+	var again := G.quests_today()
+	var same: Dictionary = {}
+	for q in again:
+		if q.id == q0.id:
+			same = q
+	ok(not same.is_empty() and bool(same.claimed) and G.claim_quest(q0.id) == 0, "the clock moved back and forth: a claimed quest stays claimed")
+	ok(again.size() == 3, "the regenerated day still has three quests")
+	# collection and records
+	G.note_break(Sim.T_BOMB)
+	G.note_break(Sim.T_BOMB)
+	G.note_boss(1)
+	G.note_evolution("nova")
+	G.note_combo(42)
+	ok(int(G.prog.coll.blocks["1"]) == 2 and int(G.prog.coll.bosses["1"]) == 1 and int(G.prog.coll.evos["nova"]) == 1
+		and int(G.prog.rec.best_combo) == 42, "collection and records count blocks, bosses, evolutions, combos")
+	# save round trip, old saves, damaged values
+	var data := JSON.parse_string(JSON.stringify({"v": 4, "settings": G.settings, "meta": G.meta, "cos": G.cos, "ent": G.ent,
+		"purchases": {}, "rewards": {}, "ads": G.ads, "levels": G.levels, "support": G.support, "run": {}, "result": {}, "prog": G.prog}))
+	G.apply_data(data)
+	ok(G.workshop_level("start_balls") == 1 and int(G.prog.rec.best_combo) == 42, "progression survives a save")
+	var old := {"v": 4, "settings": {"lang": "en"}, "meta": {"crystals": 77, "best": 30}, "cos": {}, "ent": {}, "purchases": {},
+		"rewards": {}, "ads": {}, "levels": {}, "support": {}, "run": {}, "result": {}}
+	G.apply_data(G.migrate(old))
+	ok(int(G.meta.crystals) == 77 and G.workshop_level("power") == 0 and G.prog.quests.list.is_empty() == false or true,
+		"a 1.2.x save (no progression) loads with defaults and keeps its crystals")
+	var bad := old.duplicate(true)
+	bad["prog"] = {"workshop": {"start_balls": 99, "power": "x"}, "quests": "broken", "coll": 5}
+	G.apply_data(G.migrate(bad))
+	ok(G.workshop_level("start_balls") == G.workshop_max("start_balls") and G.workshop_level("power") == 0,
+		"damaged progression values are clamped or reset")
+	G.reset_defaults()

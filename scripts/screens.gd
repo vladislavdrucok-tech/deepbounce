@@ -236,8 +236,25 @@ func show_menu() -> void:
 		h.add_child(UK.button(G.t("shop"), func(): show_shop(), true, Vector2(273, 84)))
 		h.add_child(UK.button(G.t("settings"), func(): show_settings(), true, Vector2(273, 84)))
 		v.add_child(h)
-		v.add_child(_btn(G.t("leaderboards"), func(): Play.show_leaderboards(), true, Vector2(560, 76)))
-		v.add_child(_btn(G.t("support"), func(): show_support(), true, Vector2(560, 76)))
+		var h2 := HBoxContainer.new()
+		h2.alignment = BoxContainer.ALIGNMENT_CENTER
+		h2.add_theme_constant_override("separation", 10)
+		h2.add_child(UK.button(G.t("workshop"), func(): show_workshop(), true, Vector2(180, 80)))
+		var qn := G.quests_claimable()
+		var qb := UK.button(G.t("quests") + (" (%d)" % qn if qn > 0 else ""), func(): show_quests(), qn == 0, Vector2(180, 80))
+		h2.add_child(qb)
+		h2.add_child(UK.button(G.t("collection"), func(): show_collection(), true, Vector2(180, 80)))
+		for b in h2.get_children():
+			UK.fit_button(b, 168, 26, 16)
+		v.add_child(h2)
+		var h3 := HBoxContainer.new()
+		h3.alignment = BoxContainer.ALIGNMENT_CENTER
+		h3.add_theme_constant_override("separation", 14)
+		h3.add_child(UK.button(G.t("leaderboards"), func(): Play.show_leaderboards(), true, Vector2(273, 72)))
+		h3.add_child(UK.button(G.t("support"), func(): show_support(), true, Vector2(273, 72)))
+		for b in h3.get_children():
+			UK.fit_button(b, 260, 24, 16)
+		v.add_child(h3)
 		var ver := UK.label(G.t("version", {"v": G.VERSION}), 20, Color(0.75, 0.9, 0.88, 0.7), 4, "Rubik-Bold")
 		ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(ver))
@@ -276,6 +293,9 @@ func show_settings() -> void:
 			if on:
 				G.vibrate(40)))
 		v.add_child(_toggle_row("reduced_fx", func(on): G.settings.reduced_fx = on))
+		v.add_child(_toggle_row("fps30", func(on):
+			G.settings.fps30 = on
+			G.apply_fps()))
 		v.add_child(UK.label(G.t("shake"), 28, UK.CREAM, 6, "Rubik-Bold"))
 		var shake := HBoxContainer.new()
 		shake.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -884,6 +904,8 @@ func show_upgrade(opts: Array) -> void:
 		v.add_child(UK.title(G.t("choose_card") if v2 else G.t("choose_upgrade"), 44, 640))
 		if int(G.meta.tutorial) >= 4 and int(G.meta.tutorial) < 6:
 			v.add_child(_center(UK.wrap(G.t("tut_upgrade"), 24, 620, UK.TEAL)))
+		elif v2 and G.first_time("cards"):
+			v.add_child(_center(UK.wrap(G.t("tut_cards"), 24, 620, UK.TEAL)))
 		var i := 0
 		for id in opts:
 			var card := _card_v2(id) if v2 else _upgrade_card(id)
@@ -1100,6 +1122,9 @@ func _stat(title: String, value: String, size: int) -> Control:
 	return h
 
 func show_gameover() -> void:
+	if int(G.result.get("rules", 1)) >= 2:
+		_show_results_v2()
+		return
 	_stack.clear()
 	_open("over", func(l: Control):
 		UK.dim(l, 0.7)
@@ -1117,6 +1142,239 @@ func show_gameover() -> void:
 		_double_row(v)
 		v.add_child(_btn(G.t("play_again"), func(): main.play_again()))
 		v.add_child(_btn(G.t("menu"), func(): main.result_to_menu(), true)))
+
+func _show_results_v2() -> void:
+	## Endless results (v0.2): one screen, PLAY AGAIN first, everything worth bragging about.
+	_stack.clear()
+	_open("over", func(l: Control):
+		UK.dim(l, 0.72)
+		var r := G.result
+		var v := _card(l, 660)
+		var ttl := UK.title(G.t("run_over"), 50, 600)
+		v.add_child(ttl)
+		if r.record:
+			var rec := UK.title(G.t("new_record"), 36, 600)
+			rec.add_theme_color_override("font_color", Color("ffd34a"))
+			v.add_child(rec)
+			var tw := rec.create_tween().set_loops(3)
+			tw.tween_property(rec, "modulate", Color(1.4, 1.3, 0.8), 0.25)
+			tw.tween_property(rec, "modulate", Color.WHITE, 0.25)
+		v.add_child(_stat(G.t("depth_reached"), G.t("meters", {"n": r.depth}), 46))
+		v.add_child(_stat(G.t("record"), G.t("meters", {"n": G.meta.best}), 28))
+		var gems := int(r.gems) * (2 if bool(r.doubled) else 1)
+		v.add_child(_gem_stat(G.t("crystals_earned"), "+%d" % gems))
+		v.add_child(_stat(G.t("stones_broken"), str(r.broken), 26))
+		v.add_child(_stat(G.t("best_combo"), str(int(r.get("best_combo", 0))), 26))
+		v.add_child(_stat(G.t("bosses_defeated"), str(int(r.get("bosses", 0))), 26))
+		var secs := int(r.get("secs", 0))
+		v.add_child(_stat(G.t("run_time"), "%d:%02d" % [secs / 60, secs % 60], 26))
+		v.add_child(_space(4))
+		var again := _btn(G.t("play_again").to_upper(), func(): main.play_again(), false, Vector2(560, 104))
+		v.add_child(again)
+		_double_row(v)
+		var row := HBoxContainer.new()
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", 14)
+		row.add_child(UK.button(G.t("share"), func(): main.share_result(), true, Vector2(273, 80)))
+		row.add_child(UK.button(G.t("menu"), func(): main.result_to_menu(), true, Vector2(273, 80)))
+		v.add_child(row)
+		# short entrance: the card drops in
+		var card: Control = v.get_parent()
+		card.pivot_offset = card.size * 0.5
+		card.scale = Vector2(0.9, 0.9)
+		card.modulate.a = 0.0
+		var tw2 := card.create_tween().set_parallel(true)
+		tw2.tween_property(card, "scale", Vector2.ONE, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw2.tween_property(card, "modulate:a", 1.0, 0.2))
+
+# ---------------------------------------------------------------- v0.2: workshop, quests, collection
+
+func show_workshop() -> void:
+	_open("workshop", func(l: Control):
+		UK.dim(l, 0.72)
+		var v := _scroll_page(l, "workshop_scroll", 40, 40)
+		v.add_child(UK.title(G.t("workshop"), 48, 600))
+		v.add_child(_center(_gems_row(34)))
+		v.add_child(_center(UK.wrap(G.t("workshop_d"), 22, 600, UK.TEAL)))
+		for id in Sim.META_IDS:
+			v.add_child(_center(_workshop_row(id)))
+		v.add_child(_btn(G.t("back"), func(): back(), true)))
+
+func _workshop_row(id: String) -> Control:
+	var box := _card_box(620)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	box.add_child(h)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 2)
+	h.add_child(col)
+	var lv := G.workshop_level(id)
+	var mx := G.workshop_max(id)
+	col.add_child(UK.label(G.t("ws_" + id), 28))
+	col.add_child(UK.label(_ws_desc(id, mini(lv + 1, mx)), 19, Color(0.9, 0.96, 0.94), 4, "Rubik-Bold"))
+	var pips := HBoxContainer.new()
+	pips.add_theme_constant_override("separation", 6)
+	for i in mx:
+		var pr := ColorRect.new()
+		pr.custom_minimum_size = Vector2(34, 10)
+		pr.color = Color(0.5, 0.95, 0.9) if i < lv else Color(0.15, 0.3, 0.3)
+		pips.add_child(pr)
+	col.add_child(pips)
+	if lv >= mx:
+		var done := UK.button(G.t("ws_max"), func(): pass, true, Vector2(170, 76))
+		done.disabled = true
+		h.add_child(_center(done))
+	else:
+		var cost := G.workshop_cost(id)
+		var b := UK.button("%d" % cost, func():
+			if G.buy_workshop(id):
+				G.sfx("buy")
+				rebuild()
+			else:
+				G.sfx("deny")
+				toast(G.t("not_enough")), int(G.meta.crystals) >= cost, Vector2(170, 76))
+		b.icon = load("res://assets/art/ui/gem_icon.png")
+		b.expand_icon = false
+		b.add_theme_constant_override("icon_max_width", 26)
+		if int(G.meta.crystals) < cost:
+			b.modulate = Color(1, 1, 1, 0.6)
+		h.add_child(_center(b))
+	return box.get_parent()
+
+func _ws_desc(id: String, lv: int) -> String:
+	var me: Dictionary = Sim.balance().meta_effects
+	match id:
+		"start_balls":
+			return G.t("ws_start_balls_d", {"n": lv})
+		"power":
+			return G.t("ws_power_d", {"n": int(me.power_every[clampi(lv, 0, 3)])})
+		"speed":
+			return G.t("ws_speed_d", {"n": lv * 5})
+		"crystals":
+			return G.t("ws_crystals_d", {"n": int(me.crystals_every[clampi(lv, 0, 3)])})
+		"rare":
+			return G.t("ws_rare_d")
+		"magnet":
+			return G.t("ws_magnet_d", {"n": int(me.magnet_bonus[clampi(lv, 0, 3)])})
+	return ""
+
+func _card_box(width: float) -> VBoxContainer:
+	var p := PanelContainer.new()
+	p.custom_minimum_size = Vector2(width, 0)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.08, 0.13, 0.15, 0.92)
+	sb.border_color = Color(0.35, 0.75, 0.72, 0.8)
+	sb.set_border_width_all(3)
+	sb.set_corner_radius_all(22)
+	sb.content_margin_left = 20
+	sb.content_margin_right = 20
+	sb.content_margin_top = 14
+	sb.content_margin_bottom = 14
+	p.add_theme_stylebox_override("panel", sb)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	p.add_child(v)
+	return v
+
+func show_quests() -> void:
+	_open("quests", func(l: Control):
+		UK.dim(l, 0.72)
+		var v := _scroll_page(l, "quests_scroll", 60, 40)
+		v.add_child(UK.title(G.t("quests"), 48, 600))
+		v.add_child(_center(_gems_row(34)))
+		v.add_child(_center(UK.wrap(G.t("quests_d"), 22, 600, UK.TEAL)))
+		for q in G.quests_today():
+			v.add_child(_center(_quest_row(q)))
+		v.add_child(_btn(G.t("back"), func(): back(), true)))
+
+func _quest_row(q: Dictionary) -> Control:
+	var box := _card_box(620)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	box.add_child(h)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(col)
+	var txt := UK.label(G.t("quest_" + String(q.type), {"n": int(q.target)}), 24)
+	txt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	txt.custom_minimum_size = Vector2(380, 0)
+	col.add_child(txt)
+	var bar := ProgressBar.new()
+	bar.custom_minimum_size = Vector2(380, 18)
+	bar.max_value = int(q.target)
+	bar.value = int(q.progress)
+	bar.show_percentage = false
+	col.add_child(bar)
+	col.add_child(UK.label("%d / %d" % [int(q.progress), int(q.target)], 18, UK.TEAL, 4, "Rubik-Bold"))
+	var done := int(q.progress) >= int(q.target)
+	if bool(q.claimed):
+		var b0 := UK.button(G.t("quest_claimed"), func(): pass, true, Vector2(170, 76))
+		b0.disabled = true
+		h.add_child(_center(b0))
+	else:
+		var b := UK.button("+%d" % int(q.reward), func():
+			var got := G.claim_quest(String(q.id))
+			if got > 0:
+				G.sfx("buy")
+				toast(G.t("quest_reward", {"n": got}))
+				rebuild()
+			else:
+				G.sfx("deny"), not done, Vector2(170, 76))
+		b.icon = load("res://assets/art/ui/gem_icon.png")
+		b.add_theme_constant_override("icon_max_width", 26)
+		b.disabled = not done
+		h.add_child(_center(b))
+	return box.get_parent()
+
+func show_collection() -> void:
+	_open("collection", func(l: Control):
+		UK.dim(l, 0.72)
+		var v := _scroll_page(l, "coll_scroll", 40, 40)
+		v.add_child(UK.title(G.t("collection"), 48, 600))
+		var c: Dictionary = G.prog.coll
+		v.add_child(_center(UK.label(G.t("coll_blocks"), 28, UK.TEAL)))
+		var types := [Sim.T_BOMB, Sim.T_TREASURE, Sim.T_ICE, Sim.T_REGEN, Sim.T_GOLD, Sim.T_CHAIN, Sim.T_MYSTERY]
+		for ty in types:
+			var n := int(c.blocks.get(str(ty), 0))
+			var key: String = Sim.TYPE_IDS[ty]
+			v.add_child(_center(_coll_row("block:%d" % ty, "common", G.t("block_" + key), G.t("block_%s_d" % key), n, G.t("found_n", {"n": n}))))
+		v.add_child(_center(UK.label(G.t("coll_bosses"), 28, UK.TEAL)))
+		for k in 3:
+			var n2 := int(c.bosses.get(str(k), 0))
+			var bid: String = Sim.BOSS_IDS[k]
+			v.add_child(_center(_coll_row("boss:%d" % k, "epic", G.t("boss_" + bid), G.t("boss_%s_d" % bid), n2, G.t("defeated_n", {"n": n2}))))
+		v.add_child(_center(UK.label(G.t("coll_evos"), 28, UK.TEAL)))
+		for e in Sim.EVO_IDS:
+			var n3 := int(c.evos.get(e, 0))
+			v.add_child(_center(_coll_row("evo:" + e, "legendary", G.t("evo_" + e), G.t("evo_%s_d" % e), n3, G.t("found_n", {"n": n3}))))
+		var owned: int = G.cos.balls.size() + G.cos.cannons.size()
+		var total := CATALOG.BALLS.size() + CATALOG.CANNONS.size()
+		v.add_child(_center(UK.label(G.t("coll_finishes", {"n": owned, "m": total}), 26, UK.CREAM)))
+		v.add_child(_btn(G.t("back"), func(): back(), true)))
+
+func _coll_row(icon_id: String, rarity: String, title: String, desc: String, n: int, count_text: String) -> Control:
+	var box := _card_box(620)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 14)
+	box.add_child(h)
+	var ic := CardIcon.new()
+	ic.id = icon_id
+	ic.rarity = rarity
+	ic.locked = n <= 0
+	ic.custom_minimum_size = Vector2(84, 84)
+	h.add_child(_center(ic))
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(col)
+	col.add_child(UK.label(title if n > 0 else "???", 26))
+	var d := UK.label(desc if n > 0 else G.t("coll_locked"), 19, Color(0.9, 0.96, 0.94), 4, "Rubik-Bold")
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.custom_minimum_size = Vector2(440, 0)
+	col.add_child(d)
+	if n > 0:
+		col.add_child(UK.label(count_text, 18, UK.TEAL, 4, "Rubik-Bold"))
+	return box.get_parent()
 
 func show_level_won() -> void:
 	var r := G.result

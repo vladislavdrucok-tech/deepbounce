@@ -296,10 +296,11 @@ func menu_continue() -> void:
 func start_new_run(seed := -1) -> void:
 	if seed < 0:
 		seed = int(Time.get_unix_time_from_system() * 1000.0) ^ randi()
-	sim.new_run(seed)
+	sim.new_run(seed, G.workshop_meta())
 	sim.run_id = G.new_attempt_id()
 	level = {}
 	G.store_run(sim)
+	Analytics.event("run_start", {"mode": "endless", "workshop": G.workshop_meta()})
 	_enter_game()
 
 func start_level(n: int) -> void:
@@ -397,7 +398,13 @@ func pick_upgrade(id: String) -> void:
 		G.store_run(sim)
 		screens.close()
 		paused = false
-		world.fx.float_text(Vector2(360, 700), G.t("up_" + id), Color("7fe3d6"), 40)
+		var nm := G.t("up_" + id)
+		if id.begins_with("evo:"):
+			nm = G.t("evo_" + id.substr(4))
+		elif Sim.CARD_IDS.has(id):
+			nm = G.t("card_" + id)
+		world.fx.float_text(Vector2(360, 700), nm, Color("7fe3d6"), 40)
+		Analytics.event("upgrade_selected", {"id": id, "depth": sim.depth, "level": sim.level_of(id) if not id.begins_with("evo:") else 0})
 
 func apply_skins() -> void:
 	## A finish chosen in the shop: at once in the menu, from the next volley in a run.
@@ -578,6 +585,67 @@ func result_to_levels() -> void:
 	hud.visible = false
 	screens.show_levels()
 
+func share_result() -> void:
+	## A result card (drawn off-screen) saved as PNG and handed to the Android share sheet.
+	var r := G.result
+	var path := ProjectSettings.globalize_path("user://share_result.png")
+	var img := await _render_share_card(r)
+	if img == null or img.save_png(path) != OK:
+		screens.toast(G.t("share_failed"))
+		return
+	var text := G.t("share_text", {"n": int(r.get("depth", 0))})
+	if not Play.share_image(path, text):
+		screens.toast(G.t("share_saved"))
+
+func _render_share_card(r: Dictionary) -> Image:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(720, 900)
+	vp.transparent_bg = false
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var root := Control.new()
+	root.size = Vector2(720, 900)
+	vp.add_child(root)
+	var bg := ColorRect.new()
+	bg.color = Color("10262a")
+	bg.size = root.size
+	root.add_child(bg)
+	var glow := ColorRect.new()
+	glow.color = Color(0.25, 0.55, 0.5, 0.25)
+	glow.position = Vector2(30, 30)
+	glow.size = Vector2(660, 840)
+	root.add_child(glow)
+	var v := VBoxContainer.new()
+	v.position = Vector2(60, 60)
+	v.size = Vector2(600, 780)
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 18)
+	root.add_child(v)
+	var logo := TextureRect.new()
+	logo.texture = load("res://assets/art/ui/logo.png")
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(600, 260)
+	v.add_child(logo)
+	var UK2 := preload("res://scripts/ui_kit.gd")
+	var big := UK2.label(G.t("meters", {"n": int(r.get("depth", 0))}), 110)
+	big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(big)
+	if bool(r.get("record", false)):
+		var rec := UK2.label(G.t("new_record"), 44, Color("ffd34a"))
+		rec.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(rec)
+	for line in [G.t("best_combo") + ": %d" % int(r.get("best_combo", 0)), G.t("bosses_defeated") + ": %d" % int(r.get("bosses", 0)),
+			G.t("stones_broken") + ": %d" % int(r.get("broken", 0))]:
+		var l := UK2.label(line, 34, UK2.TEAL, 6, "Rubik-Bold")
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(l)
+	add_child(vp)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	vp.queue_free()
+	return img
+
 func result_to_menu() -> void:
 	G.close_result()
 	mode = M_MENU
@@ -700,6 +768,7 @@ func _process(dt: float) -> void:
 		return       # a full-screen ad is up: the game stands still
 	if not paused and not screens.is_open() and (sim.phase == Sim.PH_AIM or sim.phase == Sim.PH_VOLLEY):
 		G.add_active_time(dt)
+		sim.play_secs += dt
 		save_timer += dt
 		if save_timer > 20.0 and sim.phase == Sim.PH_AIM:
 			save_timer = 0.0
@@ -801,6 +870,8 @@ func _consume_events() -> void:
 				G.sfx("break", -3.0, randf_range(0.9, 1.08) + 0.03 * mini(combo_shown, 6), 50)
 				G.vibrate(22)
 				world.notify_break(bp)
+				if sim.mode == "endless":
+					G.note_break(int(e.get("type", 0)))
 				if living and randf() < 0.35:
 					world.fx.critter(bp)
 				_on_break_progress(e)
@@ -818,6 +889,8 @@ func _consume_events() -> void:
 				world.fx.home(Vector2(e.x, e.y), muzzle, sim.ball_kind(e.i), true)
 			"end":
 				combo_shown = 0
+				if sim.mode == "endless":
+					G.note_combo(int(e.get("breaks", 0)))
 				_on_volley_end()
 			"over":
 				over_timer = 1.1
@@ -855,6 +928,9 @@ func _consume_events() -> void:
 				world.fx.pop(G.t("boss_appears", {"name": G.t("boss_" + Sim.BOSS_IDS[int(e.bk) % 3])}), Color("ff7a5a"), 46, 560.0, 2.0)
 				G.sfx("danger", -2.0, 0.8)
 				G.vibrate(80)
+				if G.first_time("boss"):
+					hud.show_hint(G.t("tut_boss"), Vector2(360, 330))
+					get_tree().create_timer(3.5).timeout.connect(func(): hud.hide_hint())
 				Analytics.event("boss_encountered", {"boss": Sim.BOSS_IDS[int(e.bk) % 3], "depth": sim.depth})
 			"boss_dead":
 				var dp := Vector2(e.x, e.y)
@@ -865,6 +941,7 @@ func _consume_events() -> void:
 				_hitstop(0.06)
 				G.sfx("upgrade", -1.0, 0.8)
 				G.vibrate(120)
+				G.note_boss(int(e.bk))
 				Analytics.event("boss_defeated", {"boss": Sim.BOSS_IDS[int(e.bk) % 3], "depth": sim.depth})
 			"boss_phase":
 				world.fx.ember(sim.block_rect(sim.blocks[e.id]).get_center() if sim.blocks.has(e.id) else Vector2(360, 600))
@@ -879,6 +956,7 @@ func _consume_events() -> void:
 				G.sfx("upgrade", -3.0, 1.1)
 			"evolve":
 				world.fx.pop(G.t("evo_" + String(e.id)), Color("ffbf3a"), 50, 560.0, 1.8)
+				G.note_evolution(String(e.id))
 				Analytics.event("evolution_unlocked", {"id": e.id, "depth": sim.depth})
 			"won":
 				won_timer = 0.9
@@ -926,6 +1004,14 @@ func _on_volley_end() -> void:
 		world.fx.pop(G.t("biome_" + String(world.BIOMES[world.biome_i].id)), Color("ffe9b0"), 46, 600.0, 2.2)
 	world.scroll_target = sim.depth * Sim.CELL
 	world.sync_blocks()
+	if sim.mode == "endless" and sim.rules >= 2 and not bool(G.prog.seen.get("special", false)):
+		for b in sim.blocks.values():
+			var ty := int(b.get("t", 0))
+			if ty != Sim.T_NORMAL and ty != Sim.T_BOSS and not sim.is_future(b) and G.first_time("special"):
+				var c := sim.block_rect(b).get_center()
+				hud.show_hint(G.t("tut_special"), Vector2(360, clampf(c.y - 170, 300, 900)), c + Vector2(0, -30))
+				get_tree().create_timer(3.5).timeout.connect(func(): hud.hide_hint())
+				break
 	world.danger = sim.danger_level()
 	G.sfx("shift", -6.0)
 	boost = false
