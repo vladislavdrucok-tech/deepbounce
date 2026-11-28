@@ -1,0 +1,129 @@
+{
+  "_doc": "Deep Bounce v0.2 balance. Every gameplay number of the Endless roguelite rules lives here. Levels keep their own fixed rules. Edit, then run: godot --headless --path . res://tests/balance.tscn -- --runs=8 and res://tests/selftest.tscn. See docs/BALANCE_GUIDE.md.",
+  "version": 2,
+  "caps": {
+    "max_balls": 48,
+    "max_live_balls": 96,
+    "max_explosions_per_volley": 60,
+    "max_chain_targets": 6,
+    "max_temp_balls": 16
+  },
+  "upgrade_every": 4,
+  "offer_size": 3,
+  "rarity_weights": {"common": 60, "rare": 28, "epic": 12},
+  "rare_meta_shift": 0.12,
+  "cards": {
+    "multiball": {"rarity": "common", "max": 5, "balls": [2, 2, 2, 3, 3]},
+    "fire":      {"rarity": "common", "max": 3, "every": [4, 3, 2], "turns": [2, 3, 3], "dmg": [1, 1, 2]},
+    "magnet":    {"rarity": "common", "max": 3, "every_breaks": [6, 4, 3]},
+    "ricochet":  {"rarity": "common", "max": 3, "cap": [1, 2, 3]},
+    "split":     {"rarity": "rare",   "max": 3, "on_hit": [3, 2, 2], "children": [1, 1, 2]},
+    "piercing":  {"rarity": "rare",   "max": 3, "every": [3, 3, 2], "depth": [1, 2, 2]},
+    "critical":  {"rarity": "rare",   "max": 3, "every": [7, 5, 4], "mult": [3, 3, 4]},
+    "frost":     {"rarity": "rare",   "max": 3, "every_volleys": [6, 5, 4]},
+    "bomb":      {"rarity": "epic",   "max": 3, "on_hit": [5, 4, 3], "dmg": [1, 2, 2]},
+    "lightning": {"rarity": "epic",   "max": 3, "dmg": [1, 2, 3], "targets": [1, 1, 2]}
+  },
+  "power": {
+    "_doc": "Estimated extra damage per ball-hit of each card level; strength of new rock follows it (hp_c).",
+    "fire": [0.08, 0.14, 0.24],
+    "critical": [0.29, 0.40, 0.75],
+    "piercing": [0.20, 0.40, 0.60],
+    "bomb": [0.15, 0.35, 0.50],
+    "lightning": [0.06, 0.12, 0.30],
+    "ricochet": [0.12, 0.22, 0.30],
+    "split": [0.25, 0.40, 0.70],
+    "evolution": 0.35
+  },
+  "evolutions": {
+    "inferno":  {"needs": ["fire", "split"],          "min": 2},
+    "nuclear":  {"needs": ["bomb", "piercing"],       "min": 2},
+    "thunder":  {"needs": ["lightning", "ricochet"],  "min": 2},
+    "nova":     {"needs": ["frost", "bomb"],          "min": 2},
+    "frenzy":   {"needs": ["critical", "multiball"],  "min": 2}
+  },
+  "evolution_effects": {
+    "inferno_spread_turns": 2,
+    "nuclear_radius": 2,
+    "nuclear_pierce_bonus": 1,
+    "thunder_targets": 4,
+    "thunder_dmg_bonus": 1,
+    "nova_dmg_k": 0.30,
+    "frenzy_balls": 6,
+    "frenzy_crit_every": 3,
+    "frenzy_mult_bonus": 1
+  },
+  "blocks": {
+    "_doc": "Special stones of Endless: from depth `from`, chance per stone grows by `ramp` per metre up to `max`. Sizes: allowed w*h areas.",
+    "treasure": {"from": 6,  "ramp": 0.0008, "start": 0.015, "max": 0.035, "areas": [1, 2], "gems": 5, "gems_per_10m": 1},
+    "mystery":  {"from": 12, "ramp": 0.0006, "start": 0.012, "max": 0.03,  "areas": [1]},
+    "ice":      {"from": 15, "ramp": 0.0010, "start": 0.02,  "max": 0.07,  "areas": [1, 2, 4], "layers": 1, "layers_deep": 2, "deep_from": 90},
+    "bomb":     {"from": 20, "ramp": 0.0008, "start": 0.015, "max": 0.04,  "areas": [1], "dmg_k": 0.55},
+    "golden":   {"from": 25, "ramp": 0.0002, "start": 0.004, "max": 0.012, "areas": [1], "gems": 18, "gems_per_10m": 2, "hp_mult": 1.5},
+    "regen":    {"from": 30, "ramp": 0.0008, "start": 0.015, "max": 0.045,  "areas": [1, 2, 4], "heal_k": 0.12},
+    "chain":    {"from": 40, "ramp": 0.0006, "start": 0.015, "max": 0.035,  "areas": [1, 2]}
+  },
+  "mystery_effects": {"crystals": 30, "progress": 25, "blast": 20, "balls": 15, "empty": 10},
+  "mystery_crystals": [8, 16],
+  "mystery_balls": 4,
+  "bosses": {
+    "every": 10,
+    "first": 10,
+    "max_rows_in_use": 7,
+    "kinds": ["guardian", "king", "lava"],
+    "hp_k": {"guardian": 2.6, "king": 2.0, "lava": 2.3},
+    "gems": 25,
+    "gems_per_10m": 4,
+    "guardian_max_hit": 2,
+    "king_shards": 2,
+    "king_shard_k": 0.5,
+    "lava_molten_mult": 2.0,
+    "lava_hard_div": 2
+  },
+  "events": {
+    "from": 15,
+    "chance": 0.07,
+    "cooldown": 6,
+    "weights": {"crystal_rush": 30, "golden_chamber": 15, "ball_frenzy": 25, "explosion_festival": 15, "mystery_chamber": 15},
+    "crystal_rush_volleys": 3,
+    "ball_frenzy_volleys": 2,
+    "ball_frenzy_k": 0.5,
+    "golden_chamber_stones": 3,
+    "explosion_festival_stones": 5,
+    "mystery_chamber_stones": 4
+  },
+  "biomes": [
+    {"id": "crystal", "from": 0},
+    {"id": "frozen",  "from": 50,  "bias": {"ice": 2.0}},
+    {"id": "lava",    "from": 100, "bias": {"bomb": 1.8, "regen": 0.7}},
+    {"id": "toxic",   "from": 150, "bias": {"regen": 1.8, "chain": 1.6}},
+    {"id": "void",    "from": 200, "bias": {"mystery": 2.0, "golden": 1.6}}
+  ],
+  "combo": [[10, "nice"], [20, "great"], [35, "amazing"], [50, "insane"], [75, "unstoppable"], [100, "godlike"]],
+  "meta": {
+    "_doc": "Workshop: permanent upgrades bought with crystals between runs. cost = base * growth^level.",
+    "start_balls": {"max": 4, "base": 120, "growth": 1.8, "step": 1},
+    "power":       {"max": 3, "base": 200, "growth": 2.0},
+    "speed":       {"max": 3, "base": 150, "growth": 1.9, "step": 0.05},
+    "crystals":    {"max": 3, "base": 180, "growth": 1.9},
+    "rare":        {"max": 3, "base": 220, "growth": 2.0},
+    "magnet":      {"max": 3, "base": 140, "growth": 1.8}
+  },
+  "meta_effects": {
+    "power_every": [0, 6, 5, 4],
+    "crystals_every": [0, 14, 11, 8],
+    "magnet_bonus": [0, 1, 1, 2]
+  },
+  "quests": {
+    "per_day": 3,
+    "pool": {
+      "break_stones":  {"targets": [150, 300, 500], "reward": [40, 70, 110]},
+      "reach_depth":   {"targets": [25, 40, 60],    "reward": [40, 70, 110]},
+      "defeat_bosses": {"targets": [1, 2, 3],       "reward": [50, 80, 120]},
+      "evolve":        {"targets": [1],             "reward": [90]},
+      "combo":         {"targets": [20, 35, 50],    "reward": [40, 70, 110]},
+      "special_blocks":{"targets": [10, 25, 40],    "reward": [40, 70, 110]},
+      "play_runs":     {"targets": [2, 3, 5],       "reward": [30, 50, 80]}
+    }
+  }
+}

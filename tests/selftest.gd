@@ -55,7 +55,7 @@ func run_volley(s: Sim, angle: float) -> int:
 
 func empty_sim() -> Sim:
 	var s := Sim.new()
-	s.new_run(7)
+	s.new_run(7, {}, 1)   # rules 1: Levels and runs saved before v0.2
 	s.blocks = {}
 	s.grid = {}
 	s.record_events = true
@@ -363,7 +363,7 @@ func test_electric_levels() -> void:
 	ok(s2.blocks[far].hp == 100 and count_ev(s2, "fizzle") >= 1, "electric: a stone out of range is never touched")
 
 func test_upgrade_limits() -> void:
-	var s := Sim.new(); s.new_run(3)
+	var s := Sim.new(); s.new_run(3, {}, 1)
 	var seen_balls := 0
 	var good := true
 	for i in 30:
@@ -393,7 +393,7 @@ func test_all_combinations() -> void:
 	for hv in 4:
 		for el in 4:
 			var s := Sim.new()
-			s.new_run(9000 + hv * 4 + el)
+			s.new_run(9000 + hv * 4 + el, {}, 1)
 			s.balls = 16
 			s.heavy = hv
 			s.electric = el

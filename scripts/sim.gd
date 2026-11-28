@@ -38,6 +38,54 @@ const EPS := 1e-9
 enum { PH_AIM, PH_VOLLEY, PH_UPGRADE, PH_OVER, PH_WON }
 enum { K_NORMAL, K_HEAVY, K_ELECTRIC }
 enum { H_NONE, H_WALL, H_FLOOR, H_BLOCK, H_RETURN }
+# v0.2 roguelite rules (Endless only; Levels and runs saved by 1.2.x keep rules 1)
+enum { T_NORMAL, T_BOMB, T_TREASURE, T_ICE, T_REGEN, T_GOLD, T_CHAIN, T_MYSTERY, T_BOSS, T_SHARD }
+const TYPE_IDS := ["normal", "bomb", "treasure", "ice", "regen", "golden", "chain", "mystery", "boss", "shard"]
+const K_FIRE := 3
+const K_PIERCE := 4
+const F_FIRE := 1
+const F_PIERCE := 2
+const F_ELEC := 4
+const F_HEAVY := 8
+const F_CHILD := 16
+const CARD_IDS := ["multiball", "fire", "magnet", "ricochet", "split", "piercing", "critical", "frost", "bomb", "lightning"]
+const EVO_IDS := ["inferno", "nuclear", "thunder", "nova", "frenzy"]
+const BOSS_IDS := ["guardian", "king", "lava"]
+const EVENT_IDS := ["crystal_rush", "golden_chamber", "ball_frenzy", "explosion_festival", "mystery_chamber"]
+const META_IDS := ["start_balls", "power", "speed", "crystals", "rare", "magnet"]
+const DMG_FIRE := -4
+const DMG_BLAST := -5
+const DMG_CHAIN := -6
+const DMG_NOVA := -7
+const DMG_PIERCE := -8
+
+static var _bal := {}
+
+static func balance() -> Dictionary:
+	## config/balance.json, read once. Tests may replace it with set_balance().
+	if _bal.is_empty():
+		var d = JSON.parse_string(FileAccess.get_file_as_string("res://config/balance.json"))
+		_bal = _ints(d) if d is Dictionary else {}
+	return _bal
+
+static func _ints(v):
+	## JSON numbers arrive as floats; whole numbers become ints so lookups such as areas.has(2) work.
+	if v is Dictionary:
+		var o := {}
+		for k in v:
+			o[k] = _ints(v[k])
+		return o
+	if v is Array:
+		var a: Array = []
+		for x in v:
+			a.append(_ints(x))
+		return a
+	if typeof(v) == TYPE_FLOAT and float(v) == floor(float(v)) and absf(float(v)) < 1e9:
+		return int(v)
+	return v
+
+static func set_balance(d: Dictionary) -> void:
+	_bal = d
 
 class Ball:
 	var x := 0.0
@@ -49,6 +97,9 @@ class Ball:
 	var life := 0       # ticks in flight
 	var st := 1         # 1 flying, 2 returned, 3 recalled
 	var idx := 0        # position in the volley, 0-based
+	var f := 0          # v0.2 flags: F_FIRE, F_PIERCE, F_ELEC, F_HEAVY, F_CHILD
+	var ch := 0         # children split off this ball
+	var rb := 0         # ricochet charge: extra damage of the next stone hit
 
 # --- run state (everything below is saved) ---
 var seed := 1
@@ -82,6 +133,25 @@ var upgrades_allowed: Array = ["balls", "heavy", "electric"]
 var upgrade_every := UPGRADE_EVERY   # 0: this run never offers upgrades
 var revive_used := false
 var rewarded_seen := false  # a rewarded ad was watched in this run/attempt (then no interstitial after it)
+# v0.2 (rules 2, Endless)
+var rules := 2
+var ups := {}               # card id -> level
+var evo: Array = []         # evolutions owned
+var meta := {}              # workshop levels the run started with
+var spd := SPEED
+var rnd_n := 0              # draws taken from the run's random stream
+var crit_n := 0
+var breaks_n := 0
+var up_prog := 0            # volleys toward the next card
+var frozen := false         # Frost: this turn the field did not move
+var event_id := ""
+var event_left := 0
+var event_cd := 0
+var boss_due := 0           # depth at which a boss is waiting for room (0 = none)
+var last_boss := 0
+var bosses_seen := 0
+var tmp_balls := 0
+var tmp_left := 0
 
 # --- current volley ---
 var v_tick := 0
@@ -90,6 +160,10 @@ var v_launched := 0
 var v_balls: Array = []
 var v_damage := 0
 var v_hits := 0             # direct ball-to-stone hits in this volley (layout evaluation)
+var v_breaks := 0           # stones broken in this volley (combo)
+var v_expl := 0             # explosions in this volley (cap)
+var _queue: Array = []      # pending damage [id, dmg, kind, x, y]
+var _spawn: Array = []      # balls split off during this tick
 var v_angle := PI * 0.5
 
 # difficulty curve (tuned with tests/balance.gd)
@@ -123,7 +197,7 @@ var _hid := 0
 
 # ---------------------------------------------------------------- setup
 
-func new_run(run_seed: int) -> void:
+func new_run(run_seed: int, meta_in: Dictionary = {}, rules_in := 2) -> void:
 	seed = run_seed & 0x7FFFFFFF
 	depth = 0
 	volleys = 0
@@ -154,10 +228,45 @@ func new_run(run_seed: int) -> void:
 	upgrade_every = UPGRADE_EVERY
 	revive_used = false
 	rewarded_seen = false
+	_reset_v2(rules_in, meta_in)
 	_ensure_rows(true)
+
+func _reset_v2(rules_in: int, meta_in: Dictionary) -> void:
+	rules = rules_in
+	ups = {}
+	evo = []
+	meta = {}
+	for k in META_IDS:
+		meta[k] = clampi(int(meta_in.get(k, 0)), 0, 9)
+	spd = SPEED
+	rnd_n = 0
+	crit_n = 0
+	breaks_n = 0
+	up_prog = 0
+	frozen = false
+	event_id = ""
+	event_left = 0
+	event_cd = 0
+	boss_due = 0
+	last_boss = 0
+	bosses_seen = 0
+	tmp_balls = 0
+	tmp_left = 0
+	stats["bosses"] = 0
+	stats["best_combo"] = 0
+	stats["special"] = 0
+	stats["events"] = 0
+	stats["evolutions"] = 0
+	if rules >= 2 and mode == "endless":
+		var bal := balance()
+		var mb: Dictionary = bal.meta
+		balls = START_BALLS + int(meta.start_balls) * int(mb.start_balls.get("step", 1))
+		spd = SPEED * (1.0 + float(meta.speed) * float(mb.speed.get("step", 0.05)))
+		upgrade_every = int(bal.get("upgrade_every", UPGRADE_EVERY))
 
 func new_level(level: Dictionary) -> void:
 	## A level attempt: a fixed layout, a fixed queue of rows, fixed starting balls and upgrades.
+	## Levels always play by rules 1 (their routes and stars were designed for them).
 	## The same level data always gives the same starting state.
 	seed = int(level.get("seed", 1)) & 0x7FFFFFFF
 	depth = 0
@@ -195,6 +304,7 @@ func new_level(level: Dictionary) -> void:
 	upgrade_every = int(level.get("upgrade_every", 0))
 	revive_used = false
 	rewarded_seen = false
+	_reset_v2(1, {})
 	_ensure_rows()
 
 func remaining_targets() -> int:
@@ -233,6 +343,9 @@ func revive() -> bool:
 			_ev({"t": "cleared", "id": b.id, "x": rc.get_center().x, "y": rc.get_center().y, "w": b.w, "h": b.h, "why": "revive"})
 	revive_used = true
 	_ev({"t": "revive"})
+	if rules >= 2 and mode == "endless":
+		phase = PH_AIM
+		return true
 	if upgrade_every > 0 and volleys % upgrade_every == 0:
 		_offer_upgrades()
 	else:
@@ -262,7 +375,20 @@ func _ensure_rows(opening := false) -> void:
 func difficulty_power() -> float:
 	## Damage one volley can deal per ball-hit: every 4th ball is heavy (1 + level), every 4th direct hit of
 	## every 4th ball sparks `level` more.
-	return float(balls) * (1.0 + 0.25 * heavy + 0.0625 * electric)
+	if rules < 2 or mode != "endless":
+		return float(balls) * (1.0 + 0.25 * heavy + 0.0625 * electric)
+	var bal := balance()
+	var pw: Dictionary = bal.power
+	var p := 1.0
+	for id in ups:
+		if pw.has(id):
+			var arr: Array = pw[id]
+			p += float(arr[clampi(int(ups[id]) - 1, 0, arr.size() - 1)])
+	p += float(evo.size()) * float(pw.get("evolution", 0.35))
+	var pe := int(bal.meta_effects.power_every[clampi(int(meta.get("power", 0)), 0, 3)])
+	if pe > 0:
+		p += 1.0 / float(pe)
+	return float(balls) * p
 
 func field_rows_in_use() -> int:
 	## Rows between the highest stone already in play and the floor (0 = empty field, 10 = under the red line).
@@ -658,6 +784,14 @@ func _activate(opening := false) -> void:
 			var area: int = b.w * b.h
 			q = minf(q, (1.0 if area == 1 else (1.7 if area == 2 else 2.3)) * 1.3)
 		b.hp = maxi(1, int(round(q * base * k)))
+		if rules >= 2 and mode == "endless":
+			var ty := int(b.get("t", 0))
+			var bl: Dictionary = balance().blocks
+			if ty == T_GOLD:
+				b.hp = maxi(1, int(round(float(b.hp) * float(bl.golden.hp_mult))))
+				b.g = int(b.g) + int(bl.golden.gems) + int(bl.golden.gems_per_10m) * (depth / 10)
+			elif ty == T_TREASURE:
+				b.g = int(b.g) + int(bl.treasure.gems) + int(bl.treasure.gems_per_10m) * (depth / 10)
 		b.mhp = b.hp
 
 func _chunk_reachable(specs: Array, r0: int, last: int) -> bool:
@@ -739,6 +873,18 @@ func _add_block(s: Dictionary) -> void:
 	var hp0: int = s.get("hp", 0)
 	var b := {"id": id, "c": s.c, "r": s.r, "w": s.w, "h": s.h, "hp": hp0, "mhp": hp0, "v": v, "g": s.g, "vein": s.vein,
 		"q": 0.0 if hp0 > 0 else float(roundi(float(s.get("q", 1.0)) * 1000.0)) / 1000.0}
+	if rules >= 2 and mode == "endless":
+		var ty := int(s.get("t", -1))
+		if ty < 0:
+			ty = _roll_type(b)
+		if ty != T_NORMAL:
+			b["t"] = ty
+		if s.has("bk"):
+			b["bk"] = int(s.bk)
+			b["bp"] = 0
+		if ty == T_ICE:
+			var ice: Dictionary = balance().blocks.ice
+			b["ice"] = int(ice.layers_deep) if int(s.r) - VIS_ROWS >= int(ice.deep_from) else int(ice.layers)
 	blocks[id] = b
 	for yy in s.h:
 		for xx in s.w:
@@ -840,21 +986,70 @@ func fire(angle: float) -> bool:
 	aim = angle
 	v_angle = angle
 	v_tick = 0
-	v_total = balls
+	v_total = balls + (tmp_balls if rules >= 2 else 0)
 	v_launched = 0
 	v_balls = []
 	v_damage = 0
 	v_hits = 0
+	v_breaks = 0
+	v_expl = 0
+	_queue = []
+	_spawn = []
 	phase = PH_VOLLEY
 	return true
 
 func ball_kind(i: int) -> int:
+	if rules >= 2 and mode == "endless":
+		return kind_of_flags(ball_flags(i))
 	var n := i + 1
 	if heavy > 0 and n % 4 == 0:
 		return K_HEAVY
 	if electric > 0 and n % 4 == 2:
 		return K_ELECTRIC
 	return K_NORMAL
+
+static func kind_of_flags(f: int) -> int:
+	## The look of a ball: fire > piercing > electric > heavy > normal.
+	if f & F_FIRE:
+		return K_FIRE
+	if f & F_PIERCE:
+		return K_PIERCE
+	if f & F_ELEC:
+		return K_ELECTRIC
+	if f & F_HEAVY:
+		return K_HEAVY
+	return K_NORMAL
+
+func ball_flags(i: int) -> int:
+	## What the i-th ball of a volley carries under rules 2 (fixed pattern: the same volley plays the same).
+	var n := i + 1
+	var f := 0
+	var fe := int(card_val("fire", "every", 0))
+	if fe > 0 and n % fe == 0:
+		f |= F_FIRE
+	var pe := int(card_val("piercing", "every", 0))
+	if pe > 0 and (n + 1) % pe == 0:
+		f |= F_PIERCE
+	if level_of("lightning") > 0 and n % 4 == 2:
+		f |= F_ELEC
+	var me := int(balance().meta_effects.power_every[clampi(int(meta.get("power", 0)), 0, 3)])
+	if me > 0 and n % me == 0:
+		f |= F_HEAVY
+	return f
+
+func level_of(id: String) -> int:
+	return int(ups.get(id, 0))
+
+func card_val(id: String, key: String, fallback):
+	## Value of `key` for the current level of card `id` (fallback when the card is not owned).
+	var lv := level_of(id)
+	if lv <= 0:
+		return fallback
+	var c: Dictionary = balance().cards.get(id, {})
+	var arr = c.get(key, null)
+	if not (arr is Array) or arr.is_empty():
+		return fallback
+	return arr[clampi(lv - 1, 0, arr.size() - 1)]
 
 func flying_count() -> int:
 	var n := 0
@@ -873,11 +1068,13 @@ func step() -> void:
 		var b := Ball.new()
 		b.idx = v_launched
 		b.k = ball_kind(v_launched)
+		if rules >= 2 and mode == "endless":
+			b.f = ball_flags(v_launched)
 		var m := muzzle(v_angle)
 		b.x = m.x
 		b.y = m.y
-		b.vx = cos(v_angle) * SPEED
-		b.vy = sin(v_angle) * SPEED
+		b.vx = cos(v_angle) * spd
+		b.vy = sin(v_angle) * spd
 		v_balls.append(b)
 		v_launched += 1
 		_ev({"t": "shot", "i": b.idx, "k": b.k})
@@ -895,6 +1092,11 @@ func step() -> void:
 					_recall(b)
 				else:
 					flying += 1
+	if not _spawn.is_empty():
+		for c in _spawn:
+			v_balls.append(c)
+			flying += 1
+		_spawn = []
 	v_tick += 1
 	if v_tick >= VOLLEY_MAX_TICKS:
 		for b in v_balls:
@@ -940,13 +1142,18 @@ func _move(b: Ball) -> void:
 			return
 		var kind := _hkind
 		var hid := _hid
-		var nv := _reflect(b.vx / SPEED, b.vy / SPEED, _hnx, _hny)
-		b.vx = nv.x * SPEED
-		b.vy = nv.y * SPEED
+		var ivx := b.vx
+		var ivy := b.vy
+		var nv := _reflect(b.vx / spd, b.vy / spd, _hnx, _hny)
+		b.vx = nv.x * spd
+		b.vy = nv.y * spd
 		if kind == H_BLOCK:
-			_hit_block(b, hid)
-		elif record_events:
-			_ev({"t": "wall", "x": b.x, "y": b.y, "f": kind == H_FLOOR})
+			_hit_block(b, hid, ivx, ivy)
+		else:
+			if rules >= 2 and kind == H_WALL:
+				b.rb = mini(b.rb + 1, int(card_val("ricochet", "cap", 0)))
+			if record_events:
+				_ev({"t": "wall", "x": b.x, "y": b.y, "f": kind == H_FLOOR})
 	_unstick(b)
 
 func _reflect(vx: float, vy: float, nx: float, ny: float) -> Vector2:
@@ -1023,9 +1230,9 @@ func _unstick(b: Ball) -> void:
 				else:
 					nx = 1.0; b.x = rc.end.x + BALL_R
 			if b.vx * nx + b.vy * ny < 0.0:
-				var nv := _reflect(b.vx / SPEED, b.vy / SPEED, nx, ny)
-				b.vx = nv.x * SPEED
-				b.vy = nv.y * SPEED
+				var nv := _reflect(b.vx / spd, b.vy / spd, nx, ny)
+				b.vx = nv.x * spd
+				b.vy = nv.y * spd
 
 # ---------------------------------------------------------------- casting
 
@@ -1196,7 +1403,10 @@ func _seam_normal(b: Dictionary, ci: int, nx: float, ny: float, dx: float, dy: f
 
 # ---------------------------------------------------------------- damage
 
-func _hit_block(ball: Ball, id: int) -> void:
+func _hit_block(ball: Ball, id: int, ivx := 0.0, ivy := 0.0) -> void:
+	if rules >= 2 and mode == "endless":
+		_hit_v2(ball, id, ivx, ivy)
+		return
 	var b: Dictionary = blocks.get(id, {})
 	if b.is_empty():
 		return
@@ -1219,6 +1429,9 @@ func _damage(b: Dictionary, dmg: int, kind: int, x: float, y: float) -> void:
 		_destroy(b)
 
 func _destroy(b: Dictionary) -> void:
+	if rules >= 2 and mode == "endless":
+		_destroy_v2(b)
+		return
 	if not blocks.has(b.id):
 		return  # crystals are paid exactly once
 	blocks.erase(b.id)
@@ -1269,6 +1482,9 @@ func _ev(e: Dictionary) -> void:
 # ---------------------------------------------------------------- turn flow
 
 func _end_volley() -> void:
+	if rules >= 2 and mode == "endless":
+		_end_volley_v2()
+		return
 	stats.best_volley = maxi(stats.best_volley, v_damage)
 	_ev({"t": "end", "dmg": v_damage})
 	v_balls = []
@@ -1292,6 +1508,8 @@ func _end_volley() -> void:
 		phase = PH_AIM
 
 func available_upgrades() -> Array:
+	if rules >= 2 and mode == "endless":
+		return available_cards()
 	var opts: Array = []
 	if balls < MAX_BALLS and upgrades_allowed.has("balls"):
 		opts.append("balls")
@@ -1302,6 +1520,9 @@ func available_upgrades() -> Array:
 	return opts
 
 func _offer_upgrades() -> void:
+	if rules >= 2 and mode == "endless":
+		_offer_cards()
+		return
 	var opts := available_upgrades()
 	if opts.is_empty() and mode == "level":
 		phase = PH_AIM
@@ -1319,6 +1540,13 @@ func _offer_upgrades() -> void:
 func choose_upgrade(id: String) -> bool:
 	if phase != PH_UPGRADE or not upgrade_opts.has(id):
 		return false
+	if rules >= 2 and mode == "endless":
+		_apply_card(id)
+		picks += 1
+		upgrade_opts = []
+		phase = PH_AIM
+		_ev({"t": "upgrade", "id": id})
+		return true
 	match id:
 		"balls":
 			balls = mini(MAX_BALLS, balls + BALLS_STEP)
@@ -1331,6 +1559,707 @@ func choose_upgrade(id: String) -> bool:
 	phase = PH_AIM
 	_ev({"t": "upgrade", "id": id})
 	return true
+
+# ---------------------------------------------------------------- v0.2 roguelite rules (Endless)
+
+func _rand() -> float:
+	## The run's own random stream: every draw is counted and saved, so a restored run continues identically.
+	rnd_n += 1
+	return float(mix(seed ^ 0x2545F491, rnd_n)) / 2147483648.0
+
+func _randi(n: int) -> int:
+	return mini(n - 1, int(_rand() * float(n)))
+
+func _pick_weighted(weights: Dictionary) -> String:
+	var keys := weights.keys()
+	keys.sort()
+	var total := 0.0
+	for k in keys:
+		total += maxf(0.0, float(weights[k]))
+	if total <= 0.0:
+		return ""
+	var x := _rand() * total
+	for k in keys:
+		x -= maxf(0.0, float(weights[k]))
+		if x < 0.0:
+			return String(k)
+	return String(keys[-1])
+
+func upgrade_progress() -> Vector2i:
+	## (volleys done toward the next card, volleys per card) for the HUD.
+	if rules >= 2 and mode == "endless":
+		return Vector2i(up_prog, upgrade_every)
+	if upgrade_every <= 0:
+		return Vector2i(0, 0)
+	return Vector2i(volleys % upgrade_every, upgrade_every)
+
+func biome_index(d := -1) -> int:
+	if d < 0:
+		d = depth
+	var bi := 0
+	var bs: Array = balance().get("biomes", [])
+	for i in bs.size():
+		if d >= int(bs[i].from):
+			bi = i
+	return bi
+
+func boss_block() -> Dictionary:
+	for b in blocks.values():
+		if int(b.get("t", 0)) == T_BOSS:
+			return b
+	return {}
+
+# --- cards
+
+func available_cards() -> Array:
+	var out: Array = []
+	var cards: Dictionary = balance().cards
+	for id in CARD_IDS:
+		if not cards.has(id):
+			continue
+		if level_of(id) >= int(cards[id].max):
+			continue
+		if id == "multiball" and balls >= int(balance().caps.max_balls):
+			continue
+		out.append(id)
+	return out
+
+func available_evolutions() -> Array:
+	var out: Array = []
+	var ev_def: Dictionary = balance().evolutions
+	for id in EVO_IDS:
+		if evo.has(id) or not ev_def.has(id):
+			continue
+		var ok := true
+		for need in ev_def[id].needs:
+			ok = ok and level_of(String(need)) >= int(ev_def[id].min)
+		if ok:
+			out.append(id)
+	return out
+
+static func card_rarity(id: String) -> String:
+	if id.begins_with("evo:"):
+		return "legendary"
+	return String(balance().cards.get(id, {}).get("rarity", "common"))
+
+func _offer_cards() -> void:
+	var bal := balance()
+	var n := int(bal.get("offer_size", 3))
+	var opts: Array = []
+	var evos := available_evolutions()
+	if not evos.is_empty():
+		opts.append("evo:" + String(evos[_randi(evos.size())]))
+	var pool := available_cards()
+	var rw: Dictionary = bal.rarity_weights
+	var shift := float(meta.get("rare", 0)) * float(bal.get("rare_meta_shift", 0.12))
+	while opts.size() < n and not pool.is_empty():
+		var w := {}
+		for id in pool:
+			var r := card_rarity(id)
+			var base := float(rw.get(r, 10))
+			if r != "common":
+				base *= 1.0 + shift * 3.0
+			# the weight of a rarity is shared by its cards
+			var same := 0
+			for o in pool:
+				if card_rarity(o) == r:
+					same += 1
+			w[id] = base / float(maxi(1, same))
+		var pick := _pick_weighted(w)
+		opts.append(pick)
+		pool.erase(pick)
+	if opts.is_empty():
+		# everything is maxed: a crystal bonus instead
+		run_gems += MAXED_BONUS
+		unclaimed += MAXED_BONUS
+		stats.bonus += MAXED_BONUS
+		_ev({"t": "bonus", "g": MAXED_BONUS})
+		phase = PH_AIM
+		return
+	upgrade_opts = opts
+	phase = PH_UPGRADE
+
+func _apply_card(id: String) -> void:
+	var bal := balance()
+	if id.begins_with("evo:"):
+		var e := id.substr(4)
+		if not evo.has(e):
+			evo.append(e)
+			stats.evolutions = int(stats.get("evolutions", 0)) + 1
+			_ev({"t": "evolve", "id": e})
+			if e == "frenzy":
+				balls = mini(int(bal.caps.max_balls), balls + int(bal.evolution_effects.frenzy_balls))
+		return
+	var lv := level_of(id) + 1
+	ups[id] = lv
+	if id == "multiball":
+		var add: Array = bal.cards.multiball.balls
+		balls = mini(int(bal.caps.max_balls), balls + int(add[clampi(lv - 1, 0, add.size() - 1)]))
+
+# --- hits and damage
+
+func _hit_v2(ball: Ball, id: int, ivx: float, ivy: float) -> void:
+	var b: Dictionary = blocks.get(id, {})
+	if b.is_empty():
+		return
+	var bal := balance()
+	v_hits += 1
+	ball.hits += 1
+	var dmg := 1
+	if ball.f & F_HEAVY:
+		dmg += 1
+	if ball.rb > 0:
+		dmg += ball.rb
+		_ev({"t": "ricochet", "x": ball.x, "y": ball.y, "b": ball.rb})
+		ball.rb = 0
+	var ce := int(card_val("critical", "every", 0))
+	var cm := int(card_val("critical", "mult", 1))
+	if evo.has("frenzy"):
+		ce = int(bal.evolution_effects.frenzy_crit_every) if ce == 0 else mini(ce, int(bal.evolution_effects.frenzy_crit_every))
+		cm = maxi(cm, 3) + int(bal.evolution_effects.frenzy_mult_bonus)
+	var crit := false
+	if ce > 0:
+		crit_n += 1
+		if crit_n % ce == 0:
+			dmg *= cm
+			crit = true
+	var kind: int = ball.k
+	_queue.append([id, dmg, kind, ball.x, ball.y, 1 if crit else 0])
+	if (ball.f & F_FIRE) or (evo.has("inferno") and (ball.f & F_CHILD)):
+		_ignite(b, int(card_val("fire", "turns", 2)), int(card_val("fire", "dmg", 1)))
+	if ball.f & F_PIERCE:
+		var depth_n := int(card_val("piercing", "depth", 1))
+		if evo.has("nuclear"):
+			depth_n += int(bal.evolution_effects.nuclear_pierce_bonus)
+		_pierce(b, ball, ivx, ivy, depth_n, maxi(1, dmg if not crit else dmg / cm))
+	var be := int(card_val("bomb", "on_hit", 0))
+	if be > 0 and ball.hits % be == 0:
+		var r := 2 if evo.has("nuclear") else 1
+		_explode(ball.x, ball.y, r, int(card_val("bomb", "dmg", 1)), -1)
+	if (ball.f & F_ELEC) and ball.hits % 4 == 0:
+		var targets := int(card_val("lightning", "targets", 1))
+		var zd := int(card_val("lightning", "dmg", 1))
+		if evo.has("thunder"):
+			targets = int(bal.evolution_effects.thunder_targets)
+			zd += int(bal.evolution_effects.thunder_dmg_bonus)
+		_chain_zap(b, ball.x, ball.y, targets, zd)
+	var se := int(card_val("split", "on_hit", 0))
+	if se > 0 and not (ball.f & F_CHILD) and ball.hits % se == 0 and ball.ch < int(card_val("split", "children", 1)):
+		_split(ball)
+	_flush()
+
+func _split(ball: Ball) -> void:
+	var bal := balance()
+	var live := flying_count() + _spawn.size()
+	var want := int(card_val("split", "children", 1)) - ball.ch
+	for i in want:
+		if live >= int(bal.caps.max_live_balls):
+			return
+		var c := Ball.new()
+		c.x = ball.x
+		c.y = ball.y
+		var a := atan2(ball.vy, ball.vx) + (0.42 if (ball.ch % 2) == 0 else -0.42)
+		var vx := cos(a)
+		var vy := sin(a)
+		if absf(vy) < MIN_VY:
+			vy = MIN_VY * (1.0 if vy >= 0.0 else -1.0)
+			vx = sqrt(1.0 - vy * vy) * (1.0 if vx >= 0.0 else -1.0)
+		c.vx = vx * spd
+		c.vy = vy * spd
+		c.f = (ball.f | F_CHILD) & ~F_PIERCE
+		if evo.has("inferno"):
+			c.f |= F_FIRE
+		c.k = kind_of_flags(c.f)
+		c.idx = v_total + _spawn.size() + v_balls.size()
+		ball.ch += 1
+		_spawn.append(c)
+		live += 1
+		_ev({"t": "split", "x": c.x, "y": c.y, "i": c.idx, "k": c.k})
+
+func _ignite(b: Dictionary, turns: int, dmg: int) -> void:
+	if int(b.get("t", 0)) == T_BOSS and BOSS_IDS[int(b.get("bk", 0)) % 3] == "lava":
+		return  # the Lava Monster does not burn
+	var was := int(b.get("burn", 0))
+	b["burn"] = maxi(was, turns)
+	b["bd"] = maxi(int(b.get("bd", 0)), dmg)
+	if was == 0:
+		var c := block_rect(b).get_center()
+		_ev({"t": "ignite", "id": b.id, "x": c.x, "y": c.y})
+
+func _pierce(b: Dictionary, ball: Ball, ivx: float, ivy: float, n: int, dmg: int) -> void:
+	## The hit carries on into the next `n` stones behind the struck one (along the ball's way in).
+	var sx := 0
+	var sy := 0
+	if absf(ivx) > absf(ivy):
+		sx = 1 if ivx > 0.0 else -1
+	else:
+		sy = 1 if ivy > 0.0 else -1
+	var c := clampi(int(floor((ball.x - FIELD_X0) / CELL)), 0, COLS - 1)
+	var r := int(floor((ball.y - DANGER_Y) / CELL)) + top
+	# start from the struck stone's cell nearest to the ball
+	c = clampi(c, int(b.c), int(b.c) + int(b.w) - 1)
+	r = clampi(r, int(b.r), int(b.r) + int(b.h) - 1)
+	var hit_ids := [int(b.id)]
+	var cc := c
+	var rr := r
+	var guard := 0
+	while hit_ids.size() <= n and guard < 12:
+		guard += 1
+		cc += sx
+		rr += sy
+		if cc < 0 or cc >= COLS or rr < top or rr >= top + VIS_ROWS:
+			break
+		var id: int = grid.get(rr * COLS + cc, 0)
+		if id == 0 or hit_ids.has(id):
+			continue
+		hit_ids.append(id)
+		var o: Dictionary = blocks[id]
+		var p := block_rect(o).get_center()
+		_queue.append([id, dmg, DMG_PIERCE, p.x, p.y, 0])
+		_ev({"t": "pierce", "x": ball.x, "y": ball.y, "x2": p.x, "y2": p.y})
+
+func _explode(x: float, y: float, radius: int, dmg: int, src_id: int) -> void:
+	var bal := balance()
+	if v_expl >= int(bal.caps.max_explosions_per_volley):
+		return
+	v_expl += 1
+	var c := clampi(int(floor((x - FIELD_X0) / CELL)), 0, COLS - 1)
+	var r := int(floor((y - DANGER_Y) / CELL)) + top
+	_ev({"t": "explode", "x": x, "y": y, "r": radius})
+	var done := {}
+	for rr in range(r - radius, r + radius + 1):
+		for cc in range(c - radius, c + radius + 1):
+			if cc < 0 or cc >= COLS:
+				continue
+			var id: int = grid.get(rr * COLS + cc, 0)
+			if id == 0 or id == src_id or done.has(id):
+				continue
+			done[id] = true
+			var o: Dictionary = blocks[id]
+			if is_future(o):
+				continue
+			var p := block_rect(o).get_center()
+			_queue.append([id, dmg, DMG_BLAST, p.x, p.y, 0])
+
+func _explode_block(b: Dictionary, radius: int, dmg: int) -> void:
+	## A Bomb Block: everything touching the 3x3 area around its cells.
+	var bal := balance()
+	if v_expl >= int(bal.caps.max_explosions_per_volley):
+		return
+	v_expl += 1
+	var cen := block_rect(b).get_center()
+	_ev({"t": "explode", "x": cen.x, "y": cen.y, "r": radius, "block": true})
+	var done := {}
+	for rr in range(int(b.r) - radius, int(b.r) + int(b.h) + radius):
+		for cc in range(int(b.c) - radius, int(b.c) + int(b.w) + radius):
+			if cc < 0 or cc >= COLS:
+				continue
+			var id: int = grid.get(rr * COLS + cc, 0)
+			if id == 0 or id == int(b.id) or done.has(id):
+				continue
+			done[id] = true
+			var o: Dictionary = blocks[id]
+			if is_future(o):
+				continue
+			var p := block_rect(o).get_center()
+			_queue.append([id, dmg, DMG_BLAST, p.x, p.y, 0])
+
+func _chain_zap(src: Dictionary, x: float, y: float, targets: int, dmg: int) -> void:
+	var bal := balance()
+	targets = mini(targets, int(bal.caps.max_chain_targets))
+	var from := src
+	var fx := x
+	var fy := y
+	var used := {int(src.id): true}
+	stats.zaps += 1
+	for i in targets:
+		var src_rc := block_rect(from)
+		var best_id := 0
+		var best_d := ZAP_RADIUS
+		var ids := blocks.keys()
+		ids.sort()
+		for id in ids:
+			if used.has(id):
+				continue
+			var o: Dictionary = blocks[id]
+			var vr: int = o.r - top
+			if vr >= VIS_ROWS or vr + o.h <= 0:
+				continue
+			var rc := block_rect(o)
+			var gx := maxf(0.0, maxf(rc.position.x - src_rc.end.x, src_rc.position.x - rc.end.x))
+			var gy := maxf(0.0, maxf(rc.position.y - src_rc.end.y, src_rc.position.y - rc.end.y))
+			var d := sqrt(gx * gx + gy * gy)
+			if d < best_d:
+				best_d = d
+				best_id = id
+		if best_id == 0:
+			if i == 0:
+				_ev({"t": "fizzle", "x": fx, "y": fy})
+			return
+		used[best_id] = true
+		var tgt: Dictionary = blocks[best_id]
+		var c := block_rect(tgt).get_center()
+		_ev({"t": "zap", "x": fx, "y": fy, "x2": c.x, "y2": c.y, "id": best_id})
+		_queue.append([best_id, dmg, -1, c.x, c.y, 0])
+		from = tgt
+		fx = c.x
+		fy = c.y
+
+func _flush() -> void:
+	## Pending damage is applied in order; explosions and chains add to the queue. Always ends: a stone is
+	## removed before it explodes, chain damage never chains again, explosions per volley are capped.
+	var guard := 0
+	while not _queue.is_empty() and guard < 4000:
+		guard += 1
+		var q: Array = _queue.pop_front()
+		var b: Dictionary = blocks.get(int(q[0]), {})
+		if b.is_empty():
+			continue
+		_apply_damage(b, int(q[1]), int(q[2]), float(q[3]), float(q[4]), int(q[5]) == 1)
+	_queue = []
+
+func _apply_damage(b: Dictionary, dmg: int, kind: int, x: float, y: float, crit := false) -> void:
+	var bal := balance()
+	if int(b.get("ice", 0)) > 0:
+		b.ice = int(b.ice) - 1
+		_ev({"t": "ice", "id": b.id, "x": x, "y": y, "left": b.ice})
+		return
+	var t := int(b.get("t", 0))
+	if t == T_BOSS:
+		var bk: String = BOSS_IDS[int(b.get("bk", 0)) % 3]
+		if bk == "guardian":
+			dmg = mini(dmg, int(bal.bosses.guardian_max_hit))
+		elif bk == "lava":
+			if int(b.get("bp", 0)) == 0:
+				dmg = int(round(float(dmg) * float(bal.bosses.lava_molten_mult)))
+			else:
+				dmg = maxi(1, dmg / int(bal.bosses.lava_hard_div))
+	var dealt: int = mini(dmg, b.hp)
+	b.hp -= dmg
+	v_damage += dealt
+	_ev({"t": "hit", "id": b.id, "x": x, "y": y, "d": dmg, "k": kind, "hp": maxi(b.hp, 0), "crit": crit})
+	if t == T_CHAIN and kind > DMG_FIRE and kind != DMG_CHAIN:
+		# a Chain Block passes one point to every stone touching it (chain damage does not chain on)
+		var seen := {}
+		for rr in range(int(b.r) - 1, int(b.r) + int(b.h) + 1):
+			for cc in range(int(b.c) - 1, int(b.c) + int(b.w) + 1):
+				if cc < 0 or cc >= COLS:
+					continue
+				var inside: bool = cc >= int(b.c) and cc < int(b.c) + int(b.w) and rr >= int(b.r) and rr < int(b.r) + int(b.h)
+				var diag: bool = (cc < int(b.c) or cc >= int(b.c) + int(b.w)) and (rr < int(b.r) or rr >= int(b.r) + int(b.h))
+				if inside or diag:
+					continue
+				var id: int = grid.get(rr * COLS + cc, 0)
+				if id == 0 or id == int(b.id) or seen.has(id):
+					continue
+				seen[id] = true
+				var o: Dictionary = blocks[id]
+				if is_future(o):
+					continue
+				var p := block_rect(o).get_center()
+				_ev({"t": "chain", "x": x, "y": y, "x2": p.x, "y2": p.y})
+				_queue.append([id, 1, DMG_CHAIN, p.x, p.y, 0])
+	if b.hp <= 0:
+		_destroy_v2(b)
+
+func _destroy_v2(b: Dictionary) -> void:
+	if not blocks.has(b.id):
+		return  # crystals are paid exactly once
+	var bal := balance()
+	_remove_block(b)
+	var t := int(b.get("t", 0))
+	var g := int(b.g)
+	if event_id == "crystal_rush" and event_left > 0:
+		g *= 2
+	breaks_n += 1
+	var me := int(card_val("magnet", "every_breaks", 0))
+	if me > 0:
+		me = maxi(2, me - int(bal.meta_effects.magnet_bonus[clampi(int(meta.get("magnet", 0)), 0, 3)]))
+		if breaks_n % me == 0:
+			g += 1
+	var ce := int(bal.meta_effects.crystals_every[clampi(int(meta.get("crystals", 0)), 0, 3)])
+	if ce > 0 and breaks_n % ce == 0:
+		g += 1
+	run_gems += g
+	unclaimed += g
+	stats.destroyed += 1
+	v_breaks += 1
+	if t != T_NORMAL and t != T_SHARD:
+		stats.special = int(stats.get("special", 0)) + 1
+	var rc := block_rect(b)
+	var cen := rc.get_center()
+	_ev({"t": "break", "id": b.id, "x": cen.x, "y": cen.y, "w": b.w, "h": b.h, "g": g, "v": b.v, "type": t,
+		"burn": int(b.get("burn", 0)) > 0})
+	if int(b.get("burn", 0)) > 0 and evo.has("inferno"):
+		for rr in range(int(b.r) - 1, int(b.r) + int(b.h) + 1):
+			for cc in range(int(b.c) - 1, int(b.c) + int(b.w) + 1):
+				if cc < 0 or cc >= COLS:
+					continue
+				var id: int = grid.get(rr * COLS + cc, 0)
+				if id != 0 and not is_future(blocks[id]):
+					_ignite(blocks[id], int(bal.evolution_effects.inferno_spread_turns), maxi(1, int(b.get("bd", 1))))
+	match t:
+		T_BOMB:
+			var bd := maxi(2, int(round(float(bal.blocks.bomb.dmg_k) * strength_base())))
+			_explode_block(b, 1, bd)
+		T_MYSTERY:
+			_mystery(b)
+		T_BOSS:
+			stats.bosses = int(stats.get("bosses", 0)) + 1
+			_ev({"t": "boss_dead", "id": b.id, "bk": int(b.get("bk", 0)), "x": cen.x, "y": cen.y, "g": g})
+			up_prog = maxi(up_prog, upgrade_every - 1)   # a card right after this volley
+
+func _mystery(b: Dictionary) -> void:
+	var bal := balance()
+	var what := _pick_weighted(bal.mystery_effects)
+	var cen := block_rect(b).get_center()
+	var amount := 0
+	match what:
+		"crystals":
+			var rg: Array = bal.mystery_crystals
+			amount = int(rg[0]) + _randi(int(rg[1]) - int(rg[0]) + 1)
+			run_gems += amount
+			unclaimed += amount
+		"progress":
+			up_prog = mini(up_prog + 2, upgrade_every - 1)
+		"blast":
+			var bd := maxi(2, int(round(float(bal.blocks.bomb.dmg_k) * strength_base())))
+			_explode(cen.x, cen.y, 1, bd, int(b.id))
+		"balls":
+			amount = int(bal.mystery_balls)
+			tmp_balls = mini(int(bal.caps.max_temp_balls), tmp_balls + amount)
+			tmp_left = maxi(tmp_left, 1)
+	_ev({"t": "mystery", "what": what, "x": cen.x, "y": cen.y, "n": amount})
+
+# --- between volleys
+
+func _end_volley_v2() -> void:
+	var bal := balance()
+	stats.best_volley = maxi(stats.best_volley, v_damage)
+	stats.best_combo = maxi(int(stats.get("best_combo", 0)), v_breaks)
+	_ev({"t": "end", "dmg": v_damage, "breaks": v_breaks})
+	v_balls = []
+	_spawn = []
+	volleys += 1
+	v_expl = 0
+	_between_turns()
+	frozen = false
+	var fe := int(card_val("frost", "every_volleys", 0))
+	if fe > 0 and volleys % fe == 0:
+		frozen = true
+		_ev({"t": "freeze"})
+		if evo.has("nova"):
+			_nova()
+	if not frozen:
+		top += 1
+		depth += 1
+	_ensure_rows()
+	_boss_check()
+	_maybe_event()
+	if tmp_left > 0:
+		tmp_left -= 1
+		if tmp_left == 0:
+			tmp_balls = 0
+	if event_left > 0:
+		event_left -= 1
+		if event_left == 0:
+			_ev({"t": "event_end", "id": event_id})
+			event_id = ""
+	for b in blocks.values():
+		if crosses_line(b, 0):
+			phase = PH_OVER
+			_ev({"t": "over"})
+			return
+	up_prog += 1
+	if upgrade_every > 0 and up_prog >= upgrade_every:
+		up_prog = 0
+		_offer_cards()
+	else:
+		phase = PH_AIM
+
+func _between_turns() -> void:
+	## Burning stones burn, regenerators heal (not during a Frost turn), bosses act.
+	var bal := balance()
+	var ids := blocks.keys()
+	ids.sort()
+	var heal_k := float(bal.blocks.regen.heal_k)
+	var fe := int(card_val("frost", "every_volleys", 0))
+	var frost_turn := fe > 0 and volleys % fe == 0
+	for id in ids:
+		var b: Dictionary = blocks.get(id, {})
+		if b.is_empty() or is_future(b):
+			continue
+		if int(b.get("burn", 0)) > 0:
+			var c := block_rect(b).get_center()
+			_queue.append([id, maxi(1, int(b.get("bd", 1))), DMG_FIRE, c.x, c.y, 0])
+			b.burn = int(b.burn) - 1
+		var t := int(b.get("t", 0))
+		if t == T_REGEN and not frost_turn and b.hp < b.mhp:
+			b.hp = mini(int(b.mhp), int(b.hp) + maxi(1, int(round(float(b.mhp) * heal_k))))
+			var c2 := block_rect(b).get_center()
+			_ev({"t": "heal", "id": id, "x": c2.x, "y": c2.y, "hp": b.hp})
+		elif t == T_BOSS:
+			var bk: String = BOSS_IDS[int(b.get("bk", 0)) % 3]
+			if bk == "lava":
+				b.bp = 1 - int(b.get("bp", 0))
+				_ev({"t": "boss_phase", "id": id, "bp": b.bp})
+			elif bk == "king":
+				_king_shards(b)
+	_flush()
+
+func _nova() -> void:
+	var bal := balance()
+	var dmg := maxi(1, int(round(float(bal.evolution_effects.nova_dmg_k) * strength_base())))
+	_ev({"t": "nova", "dmg": dmg})
+	var ids := blocks.keys()
+	ids.sort()
+	for id in ids:
+		var o: Dictionary = blocks[id]
+		var vr: int = int(o.r) - top
+		if vr < 0 or vr >= VIS_ROWS:
+			continue
+		var p := block_rect(o).get_center()
+		_queue.append([id, dmg, DMG_NOVA, p.x, p.y, 0])
+	_flush()
+
+func _king_shards(boss: Dictionary) -> void:
+	var bal := balance()
+	var want := int(bal.bosses.king_shards)
+	var hp := maxi(1, int(round(float(bal.bosses.king_shard_k) * strength_base())))
+	var cells: Array = []
+	for rr in [int(boss.r) - 1, int(boss.r) + int(boss.h)]:
+		for cc in range(int(boss.c) - 1, int(boss.c) + int(boss.w) + 1):
+			cells.append(Vector2i(cc, rr))
+	for rr in range(int(boss.r), int(boss.r) + int(boss.h)):
+		cells.append(Vector2i(int(boss.c) - 1, rr))
+		cells.append(Vector2i(int(boss.c) + int(boss.w), rr))
+	var made := 0
+	for cell in cells:
+		if made >= want:
+			break
+		var cc: int = cell.x
+		var rr: int = cell.y
+		if cc < 0 or cc >= COLS or rr <= top + 1 or rr >= top + VIS_ROWS:
+			continue   # never right under the red line: shards must not end the run by themselves
+		if grid.has(rr * COLS + cc):
+			continue
+		_add_block({"c": cc, "r": rr, "w": 1, "h": 1, "hp": hp, "g": 1, "v": made % 4, "vein": false, "t": T_SHARD})
+		var nb: Dictionary = blocks[next_id - 1]
+		var p := block_rect(nb).get_center()
+		_ev({"t": "shard", "id": nb.id, "x": p.x, "y": p.y})
+		made += 1
+
+func _boss_check() -> void:
+	var bal := balance()
+	var bb: Dictionary = bal.bosses
+	if depth >= int(bb.first) and depth % int(bb.every) == 0 and depth != last_boss and boss_due == 0:
+		boss_due = depth
+		last_boss = depth
+	if boss_due == 0 or not boss_block().is_empty():
+		return
+	if field_rows_in_use() > int(bb.max_rows_in_use):
+		return   # no room to be fair: try after the next volley
+	_spawn_boss()
+	boss_due = 0
+
+func _spawn_boss() -> void:
+	## The boss rises from below the floor in the middle three columns (3 x 2 cells).
+	var bal := balance()
+	var bb: Dictionary = bal.bosses
+	var r0 := top + VIS_ROWS
+	var c0 := 2
+	var ids := blocks.keys()
+	ids.sort()
+	for id in ids:
+		var o: Dictionary = blocks[id]
+		var ov := int(o.c) < c0 + 3 and int(o.c) + int(o.w) > c0 and int(o.r) < r0 + 2 and int(o.r) + int(o.h) > r0
+		if ov:
+			_remove_block(o)
+	var kind := bosses_seen % BOSS_IDS.size()
+	var name: String = BOSS_IDS[kind]
+	var hp := maxi(10, int(round(float(bb.hp_k[name]) * strength_base() * 2.5)))
+	var g := int(bb.gems) + int(bb.gems_per_10m) * (depth / 10)
+	_add_block({"c": c0, "r": r0, "w": 3, "h": 2, "hp": hp, "g": g, "v": 0, "vein": false, "t": T_BOSS, "bk": kind})
+	bosses_seen += 1
+	_ev({"t": "boss_spawn", "id": next_id - 1, "bk": kind, "hp": hp})
+
+func _maybe_event() -> void:
+	var bal := balance()
+	var eb: Dictionary = bal.events
+	if event_cd > 0:
+		event_cd -= 1
+		return
+	if event_left > 0 or depth < int(eb.from) or not boss_block().is_empty():
+		return
+	if _rand() >= float(eb.chance):
+		return
+	var id := _pick_weighted(eb.weights)
+	event_cd = int(eb.cooldown)
+	stats.events = int(stats.get("events", 0)) + 1
+	match id:
+		"crystal_rush":
+			event_id = id
+			event_left = int(eb.crystal_rush_volleys)
+		"ball_frenzy":
+			event_id = id
+			event_left = int(eb.ball_frenzy_volleys)
+			tmp_balls = mini(int(bal.caps.max_temp_balls), maxi(tmp_balls, int(ceil(float(balls) * float(eb.ball_frenzy_k)))))
+			tmp_left = maxi(tmp_left, int(eb.ball_frenzy_volleys) + 1)
+		"golden_chamber":
+			_convert_stones(T_GOLD, int(eb.golden_chamber_stones))
+		"explosion_festival":
+			_convert_stones(T_BOMB, int(eb.explosion_festival_stones))
+		"mystery_chamber":
+			_convert_stones(T_MYSTERY, int(eb.mystery_chamber_stones))
+	_ev({"t": "event", "id": id})
+
+func _convert_stones(t: int, n: int) -> void:
+	## Turns plain 1x1 stones of the lower field into special ones (an event room).
+	var cand: Array = []
+	for b in blocks.values():
+		var vr: int = int(b.r) - top
+		if int(b.get("t", 0)) == T_NORMAL and int(b.w) * int(b.h) == 1 and vr >= 4 and vr < VIS_ROWS:
+			cand.append(b)
+	cand.sort_custom(func(a, b): return int(a.id) < int(b.id))
+	var bal := balance()
+	for i in mini(n, cand.size()):
+		if cand.is_empty():
+			break
+		var b: Dictionary = cand[_randi(cand.size())]
+		cand.erase(b)
+		b["t"] = t
+		if t == T_GOLD:
+			b.g = int(b.g) + int(bal.blocks.golden.gems) + int(bal.blocks.golden.gems_per_10m) * (depth / 10)
+		var c := block_rect(b).get_center()
+		_ev({"t": "convert", "id": b.id, "type": t, "x": c.x, "y": c.y})
+		if i >= 7:
+			break
+
+# --- special stones at generation
+
+func _roll_type(b: Dictionary) -> int:
+	## Generated Endless rock: a few stones become special, more of them deeper, by biome.
+	var d := maxi(0, int(b.r) - VIS_ROWS)
+	var area: int = int(b.w) * int(b.h)
+	var bal := balance()
+	var bias: Dictionary = {}
+	var bs: Array = bal.get("biomes", [])
+	var bi := biome_index(d)
+	if bi < bs.size():
+		bias = bs[bi].get("bias", {})
+	var x := float(mix(seed ^ 0x51ED27, int(b.id))) / 2147483648.0
+	var order := ["treasure", "mystery", "ice", "bomb", "golden", "regen", "chain"]
+	var codes := [T_TREASURE, T_MYSTERY, T_ICE, T_BOMB, T_GOLD, T_REGEN, T_CHAIN]
+	for i in order.size():
+		var spec: Dictionary = bal.blocks[order[i]]
+		if d < int(spec.from) or not Array(spec.areas).has(area):
+			continue
+		var ch := minf(float(spec.max), float(spec.start) + float(spec.ramp) * float(d - int(spec.from)))
+		ch *= float(bias.get(order[i], 1.0))
+		x -= ch
+		if x < 0.0:
+			return codes[i]
+	return T_NORMAL
 
 func claim() -> int:
 	var g := unclaimed
@@ -1345,7 +2274,11 @@ func to_dict() -> Dictionary:
 	ids.sort()
 	for id in ids:
 		var b: Dictionary = blocks[id]
-		bl.append([b.id, b.c, b.r, b.w, b.h, b.hp, b.mhp, b.v, b.g, 1 if b.vein else 0, roundi(b.q * 1000.0)])
+		var row := [b.id, b.c, b.r, b.w, b.h, b.hp, b.mhp, b.v, b.g, 1 if b.vein else 0, roundi(b.q * 1000.0)]
+		if b.has("t") or b.has("burn") or b.has("ice"):
+			row.append_array([int(b.get("t", 0)), int(b.get("ice", 0)), int(b.get("burn", 0)), int(b.get("bd", 0)),
+				int(b.get("bk", 0)), int(b.get("bp", 0))])
+		bl.append(row)
 	var d := {
 		"seed": seed, "depth": depth, "volleys": volleys, "balls": balls, "heavy": heavy, "electric": electric,
 		"phase": phase, "next_id": next_id, "gen_rows": gen_rows, "top": top, "run_gems": run_gems,
@@ -1353,7 +2286,13 @@ func to_dict() -> Dictionary:
 		"aim": snappedf(aim, 0.0001), "blocks": bl,
 		"mode": mode, "run_id": run_id, "revive_used": revive_used, "rewarded_seen": rewarded_seen,
 		"upgrades_allowed": upgrades_allowed.duplicate(), "upgrade_every": upgrade_every,
+		"rules": rules,
 	}
+	if rules >= 2:
+		d["v2"] = {"ups": ups.duplicate(), "evo": evo.duplicate(), "meta": meta.duplicate(), "spd": spd, "rnd": rnd_n,
+			"crit": crit_n, "breaks": breaks_n, "prog": up_prog, "frozen": frozen, "ev": event_id, "ev_left": event_left,
+			"ev_cd": event_cd, "boss_due": boss_due, "last_boss": last_boss, "bosses": bosses_seen, "tmp": tmp_balls,
+			"tmp_left": tmp_left}
 	if mode == "level":
 		d["level"] = {"id": level_id, "ver": level_ver, "queue": level_queue.duplicate(true), "total": level_total}
 	if phase == PH_VOLLEY:
@@ -1362,10 +2301,10 @@ func to_dict() -> Dictionary:
 		var bs: Array = []
 		var exact := PackedFloat64Array([v_angle])
 		for b in v_balls:
-			bs.append([b.k, b.hits, b.life, b.st, b.idx])
+			bs.append([b.k, b.hits, b.life, b.st, b.idx, b.f, b.ch, b.rb])
 			exact.append_array(PackedFloat64Array([b.x, b.y, b.vx, b.vy]))
 		d["volley"] = {"tick": v_tick, "total": v_total, "launched": v_launched, "dmg": v_damage, "hits": v_hits,
-			"balls": bs, "bits": exact.to_byte_array().hex_encode()}
+			"balls": bs, "bits": exact.to_byte_array().hex_encode(), "breaks": v_breaks, "expl": v_expl}
 	return d
 
 func from_dict(d: Dictionary) -> void:
@@ -1390,6 +2329,8 @@ func from_dict(d: Dictionary) -> void:
 	var st: Dictionary = d.get("stats", {})
 	stats = {"destroyed": int(st.get("destroyed", 0)), "zaps": int(st.get("zaps", 0)),
 		"best_volley": int(st.get("best_volley", 0)), "bonus": int(st.get("bonus", 0))}
+	for k in ["bosses", "best_combo", "special", "events", "evolutions"]:
+		stats[k] = int(st.get(k, 0))
 	aim = float(d.get("aim", PI * 0.5))
 	mode = String(d.get("mode", "endless"))
 	run_id = String(d.get("run_id", ""))
@@ -1399,6 +2340,32 @@ func from_dict(d: Dictionary) -> void:
 	for u in d.get("upgrades_allowed", ["balls", "heavy", "electric"]):
 		upgrades_allowed.append(String(u))
 	upgrade_every = int(d.get("upgrade_every", UPGRADE_EVERY))
+	# runs saved before v0.2 have no "rules": they continue by the old rules
+	rules = int(d.get("rules", 1))
+	var v2: Dictionary = d.get("v2", {})
+	ups = {}
+	for k in v2.get("ups", {}):
+		ups[String(k)] = int(v2.ups[k])
+	evo = []
+	for e in v2.get("evo", []):
+		evo.append(String(e))
+	meta = {}
+	for k in META_IDS:
+		meta[k] = int(v2.get("meta", {}).get(k, 0))
+	spd = float(v2.get("spd", SPEED))
+	rnd_n = int(v2.get("rnd", 0))
+	crit_n = int(v2.get("crit", 0))
+	breaks_n = int(v2.get("breaks", 0))
+	up_prog = int(v2.get("prog", 0))
+	frozen = bool(v2.get("frozen", false))
+	event_id = String(v2.get("ev", ""))
+	event_left = int(v2.get("ev_left", 0))
+	event_cd = int(v2.get("ev_cd", 0))
+	boss_due = int(v2.get("boss_due", 0))
+	last_boss = int(v2.get("last_boss", 0))
+	bosses_seen = int(v2.get("bosses", 0))
+	tmp_balls = int(v2.get("tmp", 0))
+	tmp_left = int(v2.get("tmp_left", 0))
 	level_id = ""
 	level_ver = 0
 	level_queue = []
@@ -1422,6 +2389,17 @@ func from_dict(d: Dictionary) -> void:
 		var b := {"id": int(a[0]), "c": int(a[1]), "r": int(a[2]), "w": int(a[3]), "h": int(a[4]), "hp": int(a[5]),
 			"mhp": int(a[6]), "v": int(a[7]), "g": int(a[8]), "vein": int(a[9]) == 1,
 			"q": float(int(a[10])) / 1000.0 if a.size() > 10 else 0.0}   # saves before 1.0.2: every stone already has its strength
+		if a.size() > 16:
+			if int(a[11]) != 0:
+				b["t"] = int(a[11])
+			if int(a[12]) > 0:
+				b["ice"] = int(a[12])
+			if int(a[13]) > 0:
+				b["burn"] = int(a[13])
+				b["bd"] = int(a[14])
+			if int(a[11]) == T_BOSS:
+				b["bk"] = int(a[15])
+				b["bp"] = int(a[16])
 		blocks[b.id] = b
 		for yy in b.h:
 			for xx in b.w:
@@ -1435,6 +2413,8 @@ func from_dict(d: Dictionary) -> void:
 		v_launched = int(v.launched)
 		v_damage = int(v.get("dmg", 0))
 		v_hits = int(v.get("hits", 0))
+		v_breaks = int(v.get("breaks", 0))
+		v_expl = int(v.get("expl", 0))
 		if v.has("bits"):
 			var exact: PackedFloat64Array = String(v.bits).hex_decode().to_float64_array()
 			v_angle = exact[0]
@@ -1444,6 +2424,8 @@ func from_dict(d: Dictionary) -> void:
 				b.x = exact[i]; b.y = exact[i + 1]; b.vx = exact[i + 2]; b.vy = exact[i + 3]
 				i += 4
 				b.k = int(a[0]); b.hits = int(a[1]); b.life = int(a[2]); b.st = int(a[3]); b.idx = int(a[4])
+				if a.size() > 7:
+					b.f = int(a[5]); b.ch = int(a[6]); b.rb = int(a[7])
 				v_balls.append(b)
 		else:
 			# volley saved by 1.0 / 1.0.1: numbers as text
