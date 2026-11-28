@@ -151,6 +151,10 @@ func play(skill: String, seed: int) -> Dictionary:
 			n_active += 1
 	ups["killers"] = killers
 	ups["stones_at_end"] = n_active
+	if s.rules >= 2:
+		var boss := s.boss_block()
+		ups["bosses_met"] = s.bosses_seen
+		ups["boss_at_end"] = "" if boss.is_empty() else "%s hp %d/%d row %d" % [Sim.BOSS_IDS[int(boss.get("bk", 0)) % 3], boss.hp, boss.mhp, int(boss.r) - s.top]
 	return {"depth": s.depth, "time": time, "gems": s.run_gems, "picks": s.picks, "ups": ups}
 
 func aim_at(s: Sim, b: Dictionary) -> float:

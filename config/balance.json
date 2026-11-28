@@ -77,6 +77,11 @@
     "guardian_max_hit": 2,
     "king_shards": 2,
     "king_shard_k": 0.5,
+    "king_shard_every": 1,
+    "king_max_shards": 6,
+    "king_first_hp_k": 1.35,
+    "king_first_shard_every": 3,
+    "king_first_max_shards": 3,
     "lava_molten_mult": 2.0,
     "lava_hard_div": 2
   },

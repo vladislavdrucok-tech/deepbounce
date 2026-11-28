@@ -406,6 +406,13 @@ func test_blocks() -> void:
 	var share := float(special) / float(maxi(1, total))
 	ok(deep.size() >= 7 and share > 0.05 and share < 0.35, "deeper rock mixes in every special stone (%.0f %% special)" % (share * 100.0), str(deep))
 
+func count_shards(s: Sim) -> int:
+	var n := 0
+	for o in s.blocks.values():
+		if int(o.get("t", 0)) == Sim.T_SHARD:
+			n += 1
+	return n
+
 func test_bosses() -> void:
 	var s := Sim.new()
 	s.new_run(55)
@@ -447,7 +454,33 @@ func test_bosses() -> void:
 	var before := s.blocks.size()
 	s._between_turns()
 	ok(s.blocks.size() > before and count_ev(s, "shard") >= 1, "Crystal King creates shard stones next to it", str(s.blocks.size() - before))
+	# the first King is gentler (bots met a wall at 30 m): shards every 3rd turn, at most 3 alive
+	var bb: Dictionary = Sim.balance().bosses
+	var made_turns := 0
+	for i in 12:
+		s.volleys += 1
+		s.events = []
+		s._between_turns()
+		if count_ev(s, "shard") > 0:
+			made_turns += 1
+	ok(count_shards(s) <= int(bb.king_first_max_shards) and made_turns <= 4, "first Crystal King: shards every %d turns, at most %d alive" % [int(bb.king_first_shard_every), int(bb.king_first_max_shards)], "%d alive, %d turns with shards" % [count_shards(s), made_turns])
+	var first_hp := int(king.mhp)
 	s._remove_block(king)
+	for o in s.blocks.values().duplicate():
+		if int(o.get("t", 0)) == Sim.T_SHARD:
+			s._remove_block(o)
+	s.bosses_seen = 4
+	s._spawn_boss()
+	s.top += 3
+	var king2 := s.boss_block()
+	for i in 12:
+		s.volleys += 1
+		s._between_turns()
+	ok(BOSS_KIND(king2) == "king" and int(king2.mhp) > first_hp and count_shards(s) <= int(bb.king_max_shards), "later Kings: full strength, shards capped at %d" % int(bb.king_max_shards), "hp %d vs %d, %d shards" % [int(king2.mhp), first_hp, count_shards(s)])
+	s._remove_block(king2)
+	for o in s.blocks.values().duplicate():
+		if int(o.get("t", 0)) == Sim.T_SHARD:
+			s._remove_block(o)
 	s.bosses_seen = 2
 	s._spawn_boss()
 	s.top += 3

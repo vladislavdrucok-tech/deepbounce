@@ -2127,7 +2127,20 @@ func _nova() -> void:
 
 func _king_shards(boss: Dictionary) -> void:
 	var bal := balance()
-	var want := int(bal.bosses.king_shards)
+	# the first King (20 m) meets a player with one or two cards: gentler shards (bots hit a wall at 30 m otherwise)
+	var first := bosses_seen <= 2
+	var every := maxi(1, int(bal.bosses.get("king_first_shard_every" if first else "king_shard_every", 1)))
+	if volleys % every != 0:
+		return
+	var alive := 0
+	for o in blocks.values():
+		if int(o.get("t", 0)) == T_SHARD:
+			alive += 1
+	# bots showed the King's shards clogging the field until it reached the red line: shards come every few turns
+	# and only while few of them are left
+	var want := mini(int(bal.bosses.king_shards), int(bal.bosses.get("king_first_max_shards" if first else "king_max_shards", 99)) - alive)
+	if want <= 0:
+		return
 	var hp := maxi(1, int(round(float(bal.bosses.king_shard_k) * strength_base())))
 	var cells: Array = []
 	for rr in [int(boss.r) - 1, int(boss.r) + int(boss.h)]:
@@ -2180,7 +2193,10 @@ func _spawn_boss() -> void:
 			_remove_block(o)
 	var kind := bosses_seen % BOSS_IDS.size()
 	var name: String = BOSS_IDS[kind]
-	var hp := maxi(10, int(round(float(bb.hp_k[name]) * strength_base() * 2.5)))
+	var hk := float(bb.hp_k[name])
+	if name == "king" and bosses_seen == 1:
+		hk = float(bb.get("king_first_hp_k", hk))
+	var hp := maxi(10, int(round(hk * strength_base() * 2.5)))
 	var g := int(bb.gems) + int(bb.gems_per_10m) * (depth / 10)
 	_add_block({"c": c0, "r": r0, "w": 3, "h": 2, "hp": hp, "g": g, "v": 0, "vein": false, "t": T_BOSS, "bk": kind})
 	bosses_seen += 1
